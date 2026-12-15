@@ -1,0 +1,25 @@
+{
+    "name": "riders/android-location",
+    "description": "Android location sender for the Riders' Locator prototype",
+    "type": "nativephp-plugin",
+    "version": "1.0.0",
+    "license": "MIT",
+    "require": {
+        "nativephp/mobile": "^4.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Riders\\AndroidLocation\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Riders\\AndroidLocation\\LocationServiceProvider"
+            ]
+        },
+        "nativephp": {
+            "manifest": "nativephp.json"
+        }
+    }
+}

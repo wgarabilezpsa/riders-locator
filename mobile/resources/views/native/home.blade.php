@@ -1,6 +1,6 @@
 <native:scroll-view class="flex-1 safe-area bg-theme-background">
     <native:column class="w-full gap-5 p-6">
-        <native:text class="text-2xl font-bold text-theme-on-surface">SDD Riders Locator</native:text>
+        <native:text class="text-2xl font-bold text-theme-on-surface">{{ config('app.name') }}</native:text>
         <native:text class="text-theme-on-surface-variant">Two-phone location test</native:text>
 
         @if ($message !== '')
@@ -36,6 +36,18 @@
                         <native:text class="text-theme-on-surface-variant">{{ $sharing ? 'Location unavailable' : 'Sharing off' }}</native:text>
                     @endif
                 </native:column>
+
+                @if ($canSendLocation)
+                    @if (in_array($senderState, ['starting', 'active'], true))
+                        <native:text class="text-theme-on-surface">{{ $senderState === 'active' ? 'This tablet is sharing GPS.' : 'Starting GPS sharing…' }}</native:text>
+                        <native:button label="Stop sharing" ref="stop-sharing" @press="stopSharing" />
+                    @elseif ($senderState !== null)
+                        <native:text class="text-theme-on-surface-variant">Waiting for the server to confirm the stop.</native:text>
+                    @elseif (! $sharing)
+                        <native:text class="text-theme-on-surface-variant">Anyone in this test run can see your GPS location while you share.</native:text>
+                        <native:button label="Start sharing" ref="start-sharing" @press="startSharing" />
+                    @endif
+                @endif
 
                 <native:outlined-text-input label="Destination label" native:model="label" ref="destination-label" />
                 <native:outlined-text-input label="Latitude" native:model="latitude" placeholder="25.033" />

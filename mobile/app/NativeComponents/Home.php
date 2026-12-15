@@ -3,8 +3,10 @@
 namespace App\NativeComponents;
 
 use App\Services\PrototypeApi;
+use App\Services\PrototypeLocation;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 use Native\Mobile\Attributes\Poll;
 use Native\Mobile\Edge\NativeComponent;
@@ -35,6 +37,8 @@ class Home extends NativeComponent
 
     private int $retryAt = 0;
 
+    private ?string $senderGeneration = null;
+
     public function connect(): void
     {
         if ($this->activeRun !== null || ! app(PrototypeApi::class)->isConfigured()) {
@@ -57,6 +61,10 @@ class Home extends NativeComponent
 
     public function disconnect(): void
     {
+        if ($this->senderGeneration !== null) {
+            app(PrototypeLocation::class)->stop($this->senderGeneration);
+            $this->senderGeneration = null;
+        }
         $this->activeRun = null;
         $this->token = '';
         $this->participantToken = '';
@@ -76,6 +84,7 @@ class Home extends NativeComponent
             return;
         }
 
+        $this->syncSender();
         try {
             $response = app(PrototypeApi::class)->snapshot($this->activeRun, $this->token);
         } catch (ConnectionException) {
@@ -100,6 +109,99 @@ class Home extends NativeComponent
         $this->receivedAt = now()->getTimestampMs();
         $this->receivedTick = hrtime(true);
         $this->message = '';
+    }
+
+    public function startSharing(): void
+    {
+        $this->clearExpiredRun();
+        if ($this->activeRun === null || $this->snapshot === [] || $this->senderGeneration !== null || ($this->snapshot['sharing'] ?? false)) {
+            return;
+        }
+
+        $location = app(PrototypeLocation::class);
+        $permission = $location->prepare();
+        if ($permission !== 'ready') {
+            $this->message = match ($permission) {
+                'permission_required' => 'Allow precise location, then tap Start sharing again.',
+                'gps_disabled' => 'Turn on device location, then tap Start sharing again.',
+                default => 'GPS sharing is unavailable in this build.',
+            };
+
+            return;
+        }
+
+        $api = app(PrototypeApi::class);
+        try {
+            $response = $api->startSharing($this->activeRun, $this->token);
+        } catch (ConnectionException) {
+            $this->message = 'Could not start sharing. Check the connection and try again.';
+
+            return;
+        }
+        if ($this->handleFailure($response)) {
+            return;
+        }
+
+        $generation = $response->json('generation');
+        if (! is_string($generation) || ! Str::isUlid($generation)) {
+            $this->message = 'The server returned an invalid sharing session.';
+
+            return;
+        }
+
+        $this->senderGeneration = $generation;
+        $upload = $api->uploadUrl($this->activeRun, $response->json('upload_endpoint'));
+        $uploadToken = $response->json('upload_token');
+        $expiry = $response->json('expires_at');
+        $serverTime = $this->estimatedServerTime();
+        if ($upload === null || ! is_string($uploadToken) || ! preg_match('/\A[a-f0-9]{64}\z/', $uploadToken)
+            || ! is_int($expiry) || $expiry <= $serverTime
+            || ! $location->start([
+                'generation' => $generation,
+                'uploadUrl' => $upload,
+                'uploadToken' => $uploadToken,
+                'revokeUrl' => $api->revokeUrl($this->activeRun, $generation),
+                'revokeToken' => $this->token,
+                'serverTimeMs' => $serverTime,
+                'durationMs' => min($expiry - $serverTime, 43_200_000),
+            ])
+        ) {
+            $this->syncSender();
+            $this->message = 'Could not start the Android GPS sender.';
+
+            return;
+        }
+
+        $this->message = '';
+    }
+
+    public function stopSharing(): void
+    {
+        if ($this->senderGeneration !== null) {
+            app(PrototypeLocation::class)->stop($this->senderGeneration);
+            $this->syncSender();
+        }
+    }
+
+    private function syncSender(): void
+    {
+        if ($this->activeRun === null || $this->senderGeneration === null) {
+            return;
+        }
+
+        $state = app(PrototypeLocation::class)->state($this->senderGeneration);
+        if ($state === 'stopped') {
+            $this->senderGeneration = null;
+        } elseif (in_array($state, ['idle', 'stop_unconfirmed'], true)) {
+            try {
+                $response = app(PrototypeApi::class)->stopSharing($this->activeRun, $this->token, $this->senderGeneration);
+                if ($response->successful() || in_array($response->status(), [401, 403, 404, 410], true)) {
+                    $this->senderGeneration = null;
+                }
+            } catch (ConnectionException) {
+                // Keep the generation in memory so the next poll can confirm the stop.
+            }
+        }
     }
 
     public function saveDestination(): void
@@ -153,6 +255,8 @@ class Home extends NativeComponent
             'destination' => $this->snapshot['destination'] ?? null,
             'location' => $location,
             'sharing' => $this->snapshot['sharing'] ?? false,
+            'canSendLocation' => app(PrototypeLocation::class)->available(),
+            'senderState' => $this->senderGeneration === null ? null : app(PrototypeLocation::class)->state($this->senderGeneration),
             'live' => $age !== null && $age <= 20_000,
             'age' => $age === null ? null : intdiv($age, 1000),
             'syncAge' => $this->snapshot === [] ? null : intdiv($time - $this->snapshot['server_time'], 1000),

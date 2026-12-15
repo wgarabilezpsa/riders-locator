@@ -1,4 +1,4 @@
-# SDD Riders Locator
+# Riders' Locator
 
 The [product plan](PLAN.md) and [implementation design](DESIGN.md) start with a signed two-phone feasibility test. `server/` is the Laravel 13 API and `mobile/` is the NativePHP Mobile 4 EDGE app. The first development slice provides the test-run API and an observer screen that can set a destination and display the latest accepted location.
 

@@ -12,6 +12,13 @@
     "license": "MIT",
     "repositories": [
         {
+            "type": "path",
+            "url": "packages/android-location",
+            "options": {
+                "symlink": false
+            }
+        },
+        {
             "name": "nativephp-plugins",
             "type": "composer",
             "url": "https://plugins.nativephp.com"
@@ -24,7 +31,8 @@
         "laravel/tinker": "^3.0",
         "nativephp/mobile": "^4.5",
         "nativephp/mobile-browser": "^1.0",
-        "nativephp/mobile-ui": "^0.6"
+        "nativephp/mobile-ui": "^0.6",
+        "riders/android-location": "1.0.0"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",

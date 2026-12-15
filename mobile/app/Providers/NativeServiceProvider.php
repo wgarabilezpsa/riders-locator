@@ -5,6 +5,7 @@ namespace App\Providers;
 use Illuminate\Support\ServiceProvider;
 use Native\Mobile\Providers\BrowserServiceProvider;
 use Native\Mobile\UI\NativeUIServiceProvider;
+use Riders\AndroidLocation\LocationServiceProvider;
 
 class NativeServiceProvider extends ServiceProvider
 {
@@ -38,6 +39,7 @@ class NativeServiceProvider extends ServiceProvider
         return [
             BrowserServiceProvider::class,
             NativeUIServiceProvider::class,
+            LocationServiceProvider::class,
         ];
     }
 }

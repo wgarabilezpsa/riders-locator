@@ -1,0 +1,27 @@
+{
+    "namespace": "RidersLocation",
+    "platforms": ["android"],
+    "bridge_functions": [
+        { "name": "RidersLocation.Prepare", "android": "com.riders.location.LocationFunctions.Prepare" },
+        { "name": "RidersLocation.Start", "android": "com.riders.location.LocationFunctions.Start" },
+        { "name": "RidersLocation.Stop", "android": "com.riders.location.LocationFunctions.Stop" },
+        { "name": "RidersLocation.Status", "android": "com.riders.location.LocationFunctions.Status" }
+    ],
+    "android": {
+        "min_version": 33,
+        "permissions": [
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_LOCATION",
+            "android.permission.POST_NOTIFICATIONS"
+        ],
+        "services": [
+            {
+                "name": "com.riders.location.LocationSharingService",
+                "exported": false,
+                "foregroundServiceType": "location"
+            }
+        ]
+    }
+}

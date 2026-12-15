@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "6c9e36392070fb68b3becb072c8a2bab",
+    "content-hash": "2cae14a3e94a63f4f4633e6972b0c649",
     "packages": [
         {
             "name": "bacon/bacon-qr-code",
@@ -4428,6 +4428,42 @@
                 }
             ],
             "time": "2025-08-19T18:57:03+00:00"
+        },
+        {
+            "name": "riders/android-location",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "packages/android-location",
+                "reference": "3ac3013916e93506b0f8359cdee9dcfc2ee82feb"
+            },
+            "require": {
+                "nativephp/mobile": "^4.5"
+            },
+            "type": "nativephp-plugin",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "Riders\\AndroidLocation\\LocationServiceProvider"
+                    ]
+                },
+                "nativephp": {
+                    "manifest": "nativephp.json"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Riders\\AndroidLocation\\": "src/"
+                }
+            },
+            "license": [
+                "MIT"
+            ],
+            "description": "Android location sender for the Riders' Locator prototype",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
         },
         {
             "name": "spatie/laravel-package-tools",
