@@ -1,0 +1,323 @@
+<?php
+
+namespace App\NativeComponents;
+
+use App\Services\RideApi;
+use App\Services\RideDevice;
+use App\Services\RideSnapshot;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Str;
+use Illuminate\View\View;
+use Native\Mobile\Attributes\Poll;
+use Native\Mobile\Edge\NativeComponent;
+use SensitiveParameter;
+
+class PrivateRide extends NativeComponent
+{
+    public string $rideCode = '';
+
+    public string $displayName = '';
+
+    private ?string $origin = null;
+
+    private bool $storageReady = false;
+
+    private array $record = [];
+
+    private ?RideSnapshot $snapshot = null;
+
+    private string $message = '';
+
+    private bool $confirmLeaving = false;
+
+    private int $syncedAt = 0;
+
+    private int $nextPollAt = 0;
+
+    private int $throttledUntil = 0;
+
+    private int $failedPolls = 0;
+
+    public function mount(): void
+    {
+        $this->origin = app(RideApi::class)->origin();
+        if ($this->origin === null) {
+            return;
+        }
+
+        $stored = app(RideDevice::class)->read();
+        $this->storageReady = $stored !== null;
+        if (! $this->storageReady) {
+            $this->message = 'Could not open secure ride storage. Unlock your device and retry.';
+
+            return;
+        }
+
+        $this->message = '';
+        $this->record = ($stored['origin'] ?? null) === $this->origin ? $stored : [];
+        $this->refresh();
+    }
+
+    public function join(): void
+    {
+        if (! $this->storageReady || $this->record !== []) {
+            return;
+        }
+
+        $code = trim($this->rideCode);
+        $name = trim($this->displayName);
+        if ($code === '' || strlen($code) > 160 || $name === '' || mb_strlen($name) > 80) {
+            $this->message = 'Enter a ride code and a display name up to 80 characters.';
+
+            return;
+        }
+
+        if (! $this->save(['code' => $code, 'display_name' => $name, 'key' => Str::random(48)])) {
+            return;
+        }
+
+        $this->rideCode = $this->displayName = '';
+        $this->submitJoin();
+    }
+
+    public function onResume(): void
+    {
+        $this->nextPollAt = 0;
+        $this->refresh();
+    }
+
+    public function retry(): void
+    {
+        if (! $this->storageReady) {
+            $this->mount();
+        } elseif (isset($this->record['key'])) {
+            $this->submitJoin();
+        } else {
+            $this->onResume();
+        }
+    }
+
+    #[Poll(1000)]
+    public function refresh(): void
+    {
+        if (! isset($this->record['ride_id'])) {
+            return;
+        }
+
+        $tick = $this->elapsed();
+        if ($this->expireRoom($tick) || $tick < max($this->nextPollAt, $this->throttledUntil)) {
+            return;
+        }
+
+        try {
+            $response = app(RideApi::class)->snapshot($this->record['ride_id'], $this->record['member_token']);
+        } catch (ConnectionException) {
+            $this->pollFailed('Connection interrupted.');
+
+            return;
+        }
+
+        if ($this->roomAccessEnded($response)) {
+            return;
+        }
+
+        $snapshot = $response->successful()
+            ? RideSnapshot::fromResponse($response->json(), $this->record['ride_id'])
+            : null;
+        if ($snapshot === null) {
+            $this->respectRetryAfter($response);
+            $this->pollFailed($response->status() === 429 ? 'The ride service is busy.' : 'Could not refresh the ride.');
+
+            return;
+        }
+
+        $now = $this->elapsed();
+        $this->snapshot = $snapshot;
+        // The server sampled its clock during the request. Starting the estimate at send time bounds expiry conservatively.
+        $this->syncedAt = $tick;
+        $this->failedPolls = 0;
+        $this->nextPollAt = $now + random_int(2200, 3200);
+        $this->message = '';
+        $this->expireRoom($now);
+    }
+
+    public function askToLeave(): void
+    {
+        $this->confirmLeaving = isset($this->record['ride_id']);
+    }
+
+    public function cancelLeaving(): void
+    {
+        $this->confirmLeaving = false;
+    }
+
+    public function leave(): void
+    {
+        if (! $this->confirmLeaving || ! isset($this->record['ride_id']) || $this->expireRoom($this->elapsed())) {
+            return;
+        }
+
+        if ($this->elapsed() < $this->throttledUntil) {
+            $this->message = 'The ride service is busy. Wait a moment and retry.';
+
+            return;
+        }
+
+        try {
+            $response = app(RideApi::class)->leave($this->record['ride_id'], $this->record['member_token']);
+        } catch (ConnectionException) {
+            $this->message = 'Could not confirm that you left. Check your connection and retry.';
+
+            return;
+        }
+
+        if ($response->successful()) {
+            $this->clearRoom('You left the ride.');
+        } elseif (! $this->roomAccessEnded($response)) {
+            $this->respectRetryAfter($response);
+            $this->message = 'Could not confirm that you left. Try again.';
+        }
+    }
+
+    public function render(): View
+    {
+        $age = 0;
+        if ($this->snapshot !== null) {
+            $now = $this->elapsed();
+            if (! $this->expireRoom($now)) {
+                $age = max(0, $now - $this->syncedAt);
+            }
+        }
+
+        return view('native.private-ride', [
+            'configured' => $this->origin !== null,
+            'storageReady' => $this->storageReady,
+            'pendingJoin' => isset($this->record['key']),
+            'joined' => isset($this->record['ride_id']),
+            'snapshot' => $this->snapshot,
+            'syncAge' => intdiv($age, 1000),
+            'roster' => $this->snapshot?->rosterAt($this->snapshot->serverTime + $age) ?? [],
+            'confirmLeaving' => $this->confirmLeaving,
+            'message' => $this->message,
+        ]);
+    }
+
+    private function submitJoin(): void
+    {
+        if ($this->elapsed() < $this->throttledUntil) {
+            return;
+        }
+
+        try {
+            $response = app(RideApi::class)->join($this->record);
+        } catch (ConnectionException) {
+            $this->message = 'Could not confirm the join. Retry to recover your membership.';
+
+            return;
+        }
+
+        $ride = $response->json('ride_id');
+        $token = $response->json('member_token');
+        if ($response->successful() && is_string($ride) && Str::isUlid($ride)
+            && is_string($token) && preg_match('/\A[!-~]{16,512}\z/', $token)) {
+            if ($this->save(['ride_id' => $ride, 'member_token' => $token])) {
+                $this->refresh();
+            }
+
+            return;
+        }
+
+        $message = match ($response->json('code')) {
+            'invalid_invite', 'invite_revoked', 'invite_expired' => 'This ride code is unavailable. Ask the leader for a current code.',
+            'room_full' => 'This ride already has 20 members.',
+            'replay_expired', 'replay_unavailable' => 'Ask the leader to clear your previous entry and give you a current code.',
+            default => $response->status() === 422 ? 'Check the ride code and display name, then try again.' : null,
+        };
+        if ($message !== null) {
+            if ($this->save([])) {
+                $this->message = $message;
+            }
+
+            return;
+        }
+
+        $this->respectRetryAfter($response);
+        $this->message = $response->status() === 429
+            ? 'Too many join attempts. Wait a moment and retry.'
+            : 'Could not confirm the join. Retry to recover your membership.';
+    }
+
+    private function roomAccessEnded(Response $response): bool
+    {
+        $status = $response->status();
+        if ($status !== 410 && ! in_array($status, [401, 403], true)
+            && ! ($status === 404 && $response->json('code') === 'ride_not_found')) {
+            return false;
+        }
+
+        $this->clearRoom($status === 410 ? 'This ride has ended.' : 'You no longer have access to this ride.');
+
+        return true;
+    }
+
+    private function expireRoom(int $now): bool
+    {
+        if ($this->snapshot === null || $this->snapshot->serverTime + max(0, $now - $this->syncedAt) < $this->snapshot->expiresAt) {
+            return false;
+        }
+
+        $this->clearRoom('This ride has expired.');
+
+        return true;
+    }
+
+    private function clearRoom(string $message): void
+    {
+        $this->record = [];
+        $this->snapshot = null;
+        $this->confirmLeaving = false;
+        $this->failedPolls = $this->throttledUntil = $this->nextPollAt = 0;
+        $this->storageReady = $this->save([]);
+        if ($this->storageReady) {
+            $this->message = $message;
+        }
+    }
+
+    private function save(#[SensitiveParameter] array $record): bool
+    {
+        if (! app(RideDevice::class)->write($record === [] ? [] : ['origin' => $this->origin] + $record)) {
+            $this->message = 'Could not update secure ride storage. Try again.';
+
+            return false;
+        }
+
+        $this->record = $record;
+
+        return true;
+    }
+
+    private function respectRetryAfter(Response $response): void
+    {
+        if ($response->status() !== 429) {
+            return;
+        }
+
+        $header = trim($response->header('Retry-After'));
+        $seconds = ctype_digit($header) ? (int) $header : (strtotime($header) ?: time() + 3) - time();
+        $now = $this->elapsed();
+        $this->throttledUntil = $now + min(max(1, $seconds), intdiv(PHP_INT_MAX - $now, 1000)) * 1000;
+    }
+
+    private function pollFailed(string $message): void
+    {
+        $this->failedPolls = min($this->failedPolls + 1, 4);
+        $this->nextPollAt = $this->elapsed() + min(30_000, 3000 * (2 ** $this->failedPolls));
+        $this->message = $this->snapshot !== null ? $message.' The ride may be out of date.' : $message;
+    }
+
+    private function elapsed(): int
+    {
+        return app(RideDevice::class)->elapsedMilliseconds();
+    }
+}

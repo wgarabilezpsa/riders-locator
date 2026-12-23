@@ -8,6 +8,12 @@ import androidx.fragment.app.FragmentActivity
 import com.nativephp.mobile.bridge.BridgeFunction
 import java.net.URI
 
+internal fun LocationManager.sharingProvider(): String? = when {
+    isProviderEnabled(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
+    isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+    else -> null
+}
+
 object LocationFunctions {
     class Prepare(private val activity: FragmentActivity) : BridgeFunction {
         override fun execute(parameters: Map<String, Any>): Map<String, Any> {
@@ -17,7 +23,6 @@ object LocationFunctions {
                         arrayOf(
                             Manifest.permission.ACCESS_COARSE_LOCATION,
                             Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.POST_NOTIFICATIONS,
                         ),
                         4761,
                     )
@@ -25,8 +30,18 @@ object LocationFunctions {
                 return mapOf("state" to "permission_required")
             }
 
+            if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !notificationPermissionRequested
+            ) {
+                notificationPermissionRequested = true
+                activity.runOnUiThread {
+                    activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4762)
+                }
+                return mapOf("state" to "notification_requested")
+            }
+
             val manager = activity.getSystemService(LocationManager::class.java)
-            return mapOf("state" to if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) "ready" else "gps_disabled")
+            return mapOf("state" to if (manager.sharingProvider() != null) "ready" else "gps_disabled")
         }
     }
 
@@ -78,4 +93,5 @@ object LocationFunctions {
 
     private val TOKEN = Regex("[a-f0-9]{64}")
     private val GENERATION = Regex("[0-7][0-9A-HJKMNP-TV-Z]{25}", RegexOption.IGNORE_CASE)
+    @Volatile private var notificationPermissionRequested = false
 }

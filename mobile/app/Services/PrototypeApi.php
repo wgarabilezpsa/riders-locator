@@ -74,7 +74,7 @@ class PrototypeApi
             ->withToken($token)
             ->acceptJson()
             ->withoutRedirecting()
-            ->connectTimeout(2)
-            ->timeout(3);
+            ->connectTimeout(5)
+            ->timeout(8);
     }
 }

@@ -1,6 +1,7 @@
 <?php
 
 use App\NativeComponents\Home;
+use App\Services\PrototypeGuidance;
 use App\Services\PrototypeLocation;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -85,7 +86,7 @@ test('the observer clears the sender location when sharing stops and keeps the d
         ->assertDontSee('25.04, 121.5654');
 });
 
-test('the Android sender starts only after permission and passes the scoped upload credential to native code', function () {
+test('the Android sender can replace an old generation only after explicit start and permission', function () {
     $this->freezeSecond();
     $run = (string) Str::ulid();
     $generation = (string) Str::ulid();
@@ -102,7 +103,7 @@ test('the Android sender starts only after permission and passes the scoped uplo
             'server_time' => $now,
             'expires_at' => $now + 600_000,
             'destination' => null,
-            'sharing' => false,
+            'sharing' => true,
             'location' => null,
         ]),
         $runUrl.'/sharing' => Http::response([
@@ -133,6 +134,7 @@ test('the Android sender starts only after permission and passes the scoped uplo
         ->set('runId', $run)
         ->set('participantToken', $participant)
         ->tap('connect')
+        ->assertSee('Share from this device')
         ->tap('start-sharing')
         ->assertSee('Allow precise location, then tap Start sharing again.');
 
@@ -179,4 +181,37 @@ test('an offline observer hides an expired fix and retains the test destination'
         ->assertSee('Test checkpoint')
         ->assertSee('Location unavailable')
         ->assertDontSee('25.04, 121.5654');
+});
+
+test('directions opens the shared destination without starting location sharing', function () {
+    $this->freezeSecond();
+    $run = (string) Str::ulid();
+    $now = now()->getTimestampMs();
+    $destination = ['label' => 'Test checkpoint', 'latitude' => 25.04, 'longitude' => 121.5654];
+    config(['prototype.api_origin' => 'https://riders.test']);
+    Http::preventStrayRequests();
+    Http::fake(['https://riders.test/api/v1/prototype/runs/'.$run.'/snapshot' => Http::response([
+        'server_time' => $now,
+        'expires_at' => $now + 600_000,
+        'destination' => $destination,
+        'sharing' => false,
+        'location' => null,
+    ])]);
+
+    $guidance = Mockery::mock(PrototypeGuidance::class);
+    $guidance->shouldReceive('available')->andReturn(true);
+    $guidance->shouldReceive('open')->once()->withArgs(fn (array $target, int $remaining): bool => $target === $destination && $remaining > 0 && $remaining <= 600_000
+    )->andReturn(false);
+    $this->instance(PrototypeGuidance::class, $guidance);
+
+    Native::visit('/')
+        ->set('runId', $run)
+        ->set('participantToken', str_repeat('a', 64))
+        ->tap('connect')
+        ->tap('open-guidance')
+        ->assertSee('Guidance is unavailable on this build.')
+        ->assertSee('Test checkpoint')
+        ->assertSee('Sharing off');
+
+    Http::assertSentCount(1);
 });

@@ -11,6 +11,10 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -20,6 +24,7 @@ import java.net.URI
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal class LocationSession(
     val generation: String,
@@ -31,6 +36,7 @@ internal class LocationSession(
     private val serverTimeMs: Long,
 ) {
     private val startedAtNanos = SystemClock.elapsedRealtimeNanos()
+    val deadlineMillis = TimeUnit.NANOSECONDS.toMillis(startedAtNanos) + durationMs
 
     fun captureTime(fix: Location): Long? {
         val elapsed = fix.elapsedRealtimeNanos - startedAtNanos
@@ -44,10 +50,29 @@ class LocationSharingService : Service(), LocationListener {
     private val uploading = AtomicBoolean()
     private val transport by lazy { LocationTransport(this) }
     private val manager by lazy { getSystemService(LocationManager::class.java) }
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private var session: LocationSession? = null
     private var generation: String? = null
     private var deadline = 0L
     private val expire = Runnable { finish(revoke = false) }
+    private data class Connection(val network: Network, val availableSinceNanos: Long)
+    private val connection = AtomicReference<Connection?>()
+    private var watchingNetwork = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                connection.updateAndGet { previous ->
+                    if (previous?.network == network) previous else Connection(network, SystemClock.elapsedRealtimeNanos())
+                }
+            } else {
+                onLost(network)
+            }
+        }
+
+        override fun onLost(network: Network) {
+            connection.updateAndGet { previous -> if (previous?.network == network) null else previous }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,11 +92,30 @@ class LocationSharingService : Service(), LocationListener {
     private fun begin(start: LocationSession) {
         session = start
         generation = start.generation
-        deadline = SystemClock.elapsedRealtime() + start.durationMs
+        deadline = start.deadlineMillis
         try {
             startForeground(NOTIFICATION, notification(start.generation), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5_000L, 0f, this, main.looper)
-            main.postDelayed(expire, start.durationMs)
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) {
+                finish(revoke = false)
+                return
+            }
+            val provider = manager.sharingProvider()
+            if (provider == null) {
+                finish(revoke = true)
+                return
+            }
+            if (start.upload.host != "127.0.0.1") {
+                connectivity.registerDefaultNetworkCallback(networkCallback, main)
+                watchingNetwork = true
+            }
+            val request = LocationRequest.Builder(5_000L)
+                .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                .setMinUpdateIntervalMillis(5_000L)
+                .setDurationMillis(remaining)
+                .build()
+            manager.requestLocationUpdates(provider, request, mainExecutor, this)
+            main.postDelayed(expire, remaining)
             mark(start.generation, "active")
         } catch (_: SecurityException) {
             finish(revoke = true)
@@ -89,12 +133,16 @@ class LocationSharingService : Service(), LocationListener {
 
         val age = SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos
         val captureTime = current.captureTime(fix) ?: return
+        val internet = current.upload.host != "127.0.0.1"
+        val connectionAtCapture = connection.get()
+        if (internet && (connectionAtCapture == null || fix.elapsedRealtimeNanos < connectionAtCapture.availableSinceNanos)) return
         if (!fix.hasAccuracy() || age !in 0..TimeUnit.SECONDS.toNanos(10) || !uploading.compareAndSet(false, true)) return
 
         val cutoff = deadline
         worker.execute {
             try {
                 if (state(current.generation) != "active" || SystemClock.elapsedRealtime() >= cutoff) return@execute
+                if (internet && connection.get() !== connectionAtCapture) return@execute
                 val payload = JSONObject()
                     .put("latitude", fix.latitude)
                     .put("longitude", fix.longitude)
@@ -123,6 +171,7 @@ class LocationSharingService : Service(), LocationListener {
         session = null
         main.removeCallbacks(expire)
         manager.removeUpdates(this)
+        stopWatchingNetwork()
         mark(finished.generation, "stopping")
         if (!revoke) {
             mark(finished.generation, "stopped")
@@ -144,6 +193,7 @@ class LocationSharingService : Service(), LocationListener {
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         manager.removeUpdates(this)
+        stopWatchingNetwork()
         session = null
         worker.shutdownNow()
         transport.cancel()
@@ -151,6 +201,13 @@ class LocationSharingService : Service(), LocationListener {
             if (state(id) == "active" || state(id) == "stopping") mark(id, "stop_unconfirmed")
         }
         super.onDestroy()
+    }
+
+    private fun stopWatchingNetwork() {
+        if (!watchingNetwork) return
+        connectivity.unregisterNetworkCallback(networkCallback)
+        watchingNetwork = false
+        connection.set(null)
     }
 
     private fun notification(generation: String): Notification {

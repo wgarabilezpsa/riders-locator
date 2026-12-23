@@ -5,18 +5,56 @@
         { "name": "RidersLocation.Prepare", "android": "com.riders.location.LocationFunctions.Prepare" },
         { "name": "RidersLocation.Start", "android": "com.riders.location.LocationFunctions.Start" },
         { "name": "RidersLocation.Stop", "android": "com.riders.location.LocationFunctions.Stop" },
-        { "name": "RidersLocation.Status", "android": "com.riders.location.LocationFunctions.Status" }
+        { "name": "RidersLocation.Status", "android": "com.riders.location.LocationFunctions.Status" },
+        { "name": "RidersLocation.GuidanceAvailable", "android": "com.riders.guidance.GuidanceFunctions.Available" },
+        { "name": "RidersLocation.OpenGuidance", "android": "com.riders.guidance.GuidanceFunctions.Open" },
+        { "name": "RidersLocation.ReadRide", "android": "com.riders.location.RideDeviceFunctions.ReadRide" },
+        { "name": "RidersLocation.WriteRide", "android": "com.riders.location.RideDeviceFunctions.WriteRide" },
+        { "name": "RidersLocation.ElapsedTime", "android": "com.riders.location.RideDeviceFunctions.ElapsedTime" }
     ],
+    "hooks": {
+        "post_compile": "riders:prepare-android-guidance"
+    },
     "android": {
         "min_version": 33,
         "permissions": [
+            "android.permission.ACCESS_NETWORK_STATE",
             "android.permission.ACCESS_COARSE_LOCATION",
             "android.permission.ACCESS_FINE_LOCATION",
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_LOCATION",
             "android.permission.POST_NOTIFICATIONS"
         ],
+        "dependencies": {
+            "implementation": [
+                "com.stadiamaps.ferrostar:core:0.59.0",
+                "com.stadiamaps.ferrostar:ui-compose:0.59.0",
+                "com.stadiamaps.ferrostar:ui-maplibre:0.59.0",
+                "com.google.android.libraries.navigation:navigation:7.9.1",
+                "com.squareup.okhttp3:okhttp:5.3.2"
+            ],
+            "coreLibraryDesugaring": [
+                "com.android.tools:desugar_jdk_libs_nio:2.1.5"
+            ]
+        },
+        "activities": [
+            {
+                "name": "com.riders.guidance.FerrostarGuidanceActivity",
+                "exported": false,
+                "configChanges": "orientation|screenSize|keyboardHidden"
+            },
+            {
+                "name": "com.riders.guidance.GoogleGuidanceActivity",
+                "exported": false,
+                "configChanges": "orientation|screenSize|keyboardHidden"
+            }
+        ],
         "services": [
+            {
+                "name": "com.stadiamaps.ferrostar.core.service.FerrostarForegroundService",
+                "exported": false,
+                "foregroundServiceType": "location"
+            },
             {
                 "name": "com.riders.location.LocationSharingService",
                 "exported": false,

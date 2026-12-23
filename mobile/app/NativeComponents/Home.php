@@ -3,6 +3,7 @@
 namespace App\NativeComponents;
 
 use App\Services\PrototypeApi;
+use App\Services\PrototypeGuidance;
 use App\Services\PrototypeLocation;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
@@ -114,7 +115,7 @@ class Home extends NativeComponent
     public function startSharing(): void
     {
         $this->clearExpiredRun();
-        if ($this->activeRun === null || $this->snapshot === [] || $this->senderGeneration !== null || ($this->snapshot['sharing'] ?? false)) {
+        if ($this->activeRun === null || $this->snapshot === [] || $this->senderGeneration !== null) {
             return;
         }
 
@@ -123,6 +124,7 @@ class Home extends NativeComponent
         if ($permission !== 'ready') {
             $this->message = match ($permission) {
                 'permission_required' => 'Allow precise location, then tap Start sharing again.',
+                'notification_requested' => 'Allow notifications to stop sharing from the lock screen. Tap Start sharing again to continue.',
                 'gps_disabled' => 'Turn on device location, then tap Start sharing again.',
                 default => 'GPS sharing is unavailable in this build.',
             };
@@ -235,6 +237,21 @@ class Home extends NativeComponent
         }
     }
 
+    public function openGuidance(): void
+    {
+        $this->clearExpiredRun();
+        $destination = $this->snapshot['destination'] ?? null;
+
+        if ($this->activeRun === null || ! is_array($destination)) {
+            return;
+        }
+
+        $remaining = min(43_200_000, $this->snapshot['expires_at'] - $this->estimatedServerTime());
+        $this->message = app(PrototypeGuidance::class)->open($destination, $remaining)
+            ? ''
+            : 'Guidance is unavailable on this build. You can still view the destination.';
+    }
+
     public function render(): View
     {
         $this->clearExpiredRun();
@@ -253,6 +270,7 @@ class Home extends NativeComponent
             'synced' => $this->snapshot !== [],
             'message' => $this->message,
             'destination' => $this->snapshot['destination'] ?? null,
+            'canOpenGuidance' => isset($this->snapshot['destination']) && app(PrototypeGuidance::class)->available(),
             'location' => $location,
             'sharing' => $this->snapshot['sharing'] ?? false,
             'canSendLocation' => app(PrototypeLocation::class)->available(),

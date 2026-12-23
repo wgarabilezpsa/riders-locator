@@ -1,6 +1,9 @@
 <native:scroll-view class="flex-1 safe-area bg-theme-background">
     <native:column class="w-full gap-5 p-6">
         <native:text class="text-2xl font-bold text-theme-on-surface">{{ config('app.name') }}</native:text>
+        @if (app(\App\Services\RideApi::class)->origin() !== null)
+            <native:button label="Private rides" ref="private-rides" @navigate="'/private-ride'" />
+        @endif
         <native:text class="text-theme-on-surface-variant">Two-phone location test</native:text>
 
         @if ($message !== '')
@@ -21,6 +24,9 @@
                     @if ($destination !== null)
                         <native:text class="text-theme-on-surface">{{ $destination['label'] }}</native:text>
                         <native:text class="text-theme-on-surface-variant">{{ $destination['latitude'] }}, {{ $destination['longitude'] }}</native:text>
+                        @if ($canOpenGuidance)
+                            <native:button label="Directions" ref="open-guidance" @press="openGuidance" />
+                        @endif
                     @else
                         <native:text class="text-theme-on-surface-variant">No destination shared yet.</native:text>
                     @endif
@@ -43,9 +49,9 @@
                         <native:button label="Stop sharing" ref="stop-sharing" @press="stopSharing" />
                     @elseif ($senderState !== null)
                         <native:text class="text-theme-on-surface-variant">Waiting for the server to confirm the stop.</native:text>
-                    @elseif (! $sharing)
-                        <native:text class="text-theme-on-surface-variant">Anyone in this test run can see your GPS location while you share.</native:text>
-                        <native:button label="Start sharing" ref="start-sharing" @press="startSharing" />
+                    @else
+                        <native:text class="text-theme-on-surface-variant">{{ $sharing ? 'Starting on this device replaces the current test sender.' : 'Anyone in this test run can see your GPS location while you share.' }}</native:text>
+                        <native:button label="{{ $sharing ? 'Share from this device' : 'Start sharing' }}" ref="start-sharing" @press="startSharing" />
                     @endif
                 @endif
 
