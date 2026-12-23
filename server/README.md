@@ -7,6 +7,22 @@
 <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
 </p>
 
+## Private ride pilot
+
+Use a staging MySQL 8.4 database and serve `public/` over HTTPS. Set `RIDERS_RIDE_ENABLED=true` and `APP_DEBUG=false` on the API host. Install the locked dependencies and migrate the staging database.
+
+```sh
+composer install --no-dev
+php artisan migrate --force
+php artisan rides:leader leader@example.com
+```
+
+The leader command enables ride access on an existing account or prompts for a new account's name and password. To revoke leader access, run the same command with `--revoke`. Run the Laravel scheduler every minute to close expired rooms and clear expired join replay secrets.
+
+Configure the Android build's `RIDERS_RIDE_API_ORIGIN` with the staging HTTPS origin. Use the in-app leader screen to create a lobby and issue a code. The leader uses one of the twenty seats. A removed rider loses room access and the current code is revoked. Existing riders retain their memberships. The leader can issue a new code from the room. [Android two-device pilot](../mobile/README.md#android-phase-2-private-rides)
+
+Run the server suite with `php artisan test`. To exercise the final-slot race, run `tests/Feature/MySqlRideConcurrencyTest.php` with `DB_CONNECTION=mysql` and connection settings for a dedicated database whose name ends in `_testing`.
+
 ## About Laravel
 
 Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:

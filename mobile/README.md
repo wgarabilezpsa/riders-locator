@@ -118,9 +118,14 @@ Android Phase 1 sign-off is pending the signed cutoff log recheck, moving field 
 
 ## Android Phase 2 private rides
 
-The first Android increment adds **Private rides** to the home screen when a build sets the HTTPS origin in RIDERS_RIDE_API_ORIGIN. The two-phone location test remains available from the same home screen. Leave the new setting empty for a Phase 1 bench build.
+**Private rides** appears on the Android home screen when the build sets `RIDERS_RIDE_API_ORIGIN` to the HTTPS origin of a server with `RIDERS_RIDE_ENABLED=true`. See the server setup and leader provisioning instructions. [Private-ride API setup](../server/README.md#private-ride-pilot)
 
-Riders can join with a code, retry a lost response after relaunch, and reopen their saved membership from **Private rides**. The room shows the roster, sharing status, and regroup point. During a connection loss it displays the last sync time and ages out rider positions. The screen clears room data at cutoff or confirmed loss of access.
+For a wireless pilot build, enable `RIDERS_RIDE_PILOT_ENROLLMENT`. Start `node scripts/pilot-gateway.mjs path-to-device-key-hashes.json` on the staging host and point Cloudflare at the gateway's loopback port 8121. The gateway expects the ride API on loopback port 8120 and a JSON array of SHA-256 hashes of the issued device keys. Each tablet enters the gateway HTTPS address and its own key in **Wireless setup**. The APK uses Android secure storage for that key.
+
+1. On the leader's device, open **Private rides**, tap **Lead a ride**, and sign in. Create a ride with a title, display name, and regroup point. Tap **Copy ride code** to send the invite to the test rider.
+2. On the second device, open **Private rides**, enter the eight-digit code and a display name, and tap **Join ride**. Verify that both devices show the roster and regroup point. Close and reopen the rider app, then open **Private rides** to resume membership.
+3. On the leader's device, start the ride, assign a sweep, and remove the test rider. The rider screen clears when the next sync confirms access loss. The original code becomes unusable. Issue a new code and verify that the rider can rejoin.
+4. End the ride on the leader's device and verify that the rider screen clears. Try reconnecting after a brief loss of signal to check recovery.
 
 The mobile contract uses these fields for the first integration.
 
@@ -130,6 +135,6 @@ The mobile contract uses these fields for the first integration.
 | GET /api/v1/rides/{ride}/snapshot | Accepts the member bearer token. Returns server_time, ride, members, and a nullable checkpoint. The ride has id, title, status, and expires_at. Each member has id, display_name, role, sharing, and a nullable location. Times use UTC epoch milliseconds. |
 | DELETE /api/v1/rides/{ride}/membership | Accepts the member bearer token and acknowledges leaving the room. |
 
-Use the [private ride design](../DESIGN.md#authentication-and-http-api) for permissions, location fields, retries, and retention. The server still exposes the prototype API. The client checks use controlled HTTP and Android bridge fixtures. Backend integration, leader controls, ride sharing, and member pins and regroup guidance are pending.
+The private-ride pilot covers membership, roster, reconnect, and leader management. Private-ride GPS publishing, member pins, and guidance remain later milestones. [Private ride design](../DESIGN.md#authentication-and-http-api)
 
-Run the mobile tests with `php artisan test`. The source launcher artwork is [public/icon.png](public/icon.png).
+Run the mobile tests with `php artisan test`. The Android launcher and in-app brand use the [Riders Locator icon](public/images/riders-locator.png).

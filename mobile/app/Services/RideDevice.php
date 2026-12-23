@@ -6,9 +6,9 @@ use SensitiveParameter;
 
 class RideDevice
 {
-    public function read(): ?array
+    public function read(string $slot = 'member'): ?array
     {
-        $result = $this->call('ReadRide');
+        $result = $this->call('ReadRide', ['slot' => $slot]);
 
         if (($result['status'] ?? null) === 'empty') {
             return [];
@@ -19,11 +19,16 @@ class RideDevice
         return is_array($record) ? $record : null;
     }
 
-    public function write(#[SensitiveParameter] array $record): bool
+    public function write(#[SensitiveParameter] array $record, string $slot = 'member'): bool
     {
         $value = json_encode($record);
 
-        return $value !== false && ($this->call('WriteRide', ['value' => $value])['success'] ?? false) === true;
+        return $value !== false && ($this->call('WriteRide', ['value' => $value, 'slot' => $slot])['success'] ?? false) === true;
+    }
+
+    public function copyInvite(#[SensitiveParameter] string $code): bool
+    {
+        return ($this->call('CopyInvite', ['code' => $code])['success'] ?? false) === true;
     }
 
     public function elapsedMilliseconds(): int

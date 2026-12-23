@@ -111,6 +111,7 @@ class PrepareGuidanceBuild extends NativePluginHookCommand
         $document->load($path, LIBXML_NONET);
         $manifest = $document->documentElement;
         $application = $manifest->getElementsByTagName('application')->item(0);
+        $this->installRideIcon($application);
 
         $backgroundPermission = $this->findOrCreate($manifest, 'uses-permission', 'android.permission.ACCESS_BACKGROUND_LOCATION');
         $backgroundPermission->setAttributeNS(self::TOOLS, 'tools:node', 'remove');
@@ -134,6 +135,34 @@ class PrepareGuidanceBuild extends NativePluginHookCommand
         }
 
         $document->save($path);
+    }
+
+    private function installRideIcon(DOMElement $application): void
+    {
+        $artwork = public_path('images/riders-locator.png');
+        if (! File::isFile($artwork)) {
+            return;
+        }
+
+        $resources = $this->buildPath().'/app/src/main/res';
+        File::ensureDirectoryExists($resources.'/drawable-nodpi');
+        File::ensureDirectoryExists($resources.'/mipmap-anydpi-v26');
+        File::ensureDirectoryExists($resources.'/values');
+        File::copy($artwork, $resources.'/drawable-nodpi/riders_launcher_art.png');
+        File::put($resources.'/values/riders_launcher_colors.xml', <<<'XML'
+            <resources>
+                <color name="riders_launcher_background">#102820</color>
+            </resources>
+            XML);
+        File::put($resources.'/mipmap-anydpi-v26/riders_launcher.xml', <<<'XML'
+            <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+                <background android:drawable="@color/riders_launcher_background" />
+                <foreground android:drawable="@drawable/riders_launcher_art" />
+            </adaptive-icon>
+            XML);
+
+        $application->setAttributeNS(self::ANDROID, 'android:icon', '@mipmap/riders_launcher');
+        $application->setAttributeNS(self::ANDROID, 'android:roundIcon', '@mipmap/riders_launcher');
     }
 
     private function declareSpeechQuery(DOMElement $manifest): void

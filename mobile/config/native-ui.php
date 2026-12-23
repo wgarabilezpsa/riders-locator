@@ -41,66 +41,66 @@ return [
 
         'light' => [
             // Primary brand color — used for filled buttons, active states, key accents.
-            'primary' => '#0F766E',
+            'primary' => '#21583D',
             'on-primary' => '#FFFFFF',
 
             // Secondary / muted action color.
-            'secondary' => '#475569',
+            'secondary' => '#455C50',
             'on-secondary' => '#FFFFFF',
 
             // Surface = cards, sheets, dialogs. Background = page root.
             'surface' => '#FFFFFF',
-            'on-surface' => '#1B1B18',
-            'background' => '#FAFAFA',
-            'on-background' => '#1B1B18',
+            'on-surface' => '#152820',
+            'background' => '#F1F5EE',
+            'on-background' => '#152820',
 
             // Surface variant = filled text fields, muted tonal surfaces.
             // on-surface-variant = muted label/hint text on those surfaces.
-            'surface-variant' => '#FAFAFA',
-            'on-surface-variant' => '#706F6C',
+            'surface-variant' => '#E4ECE0',
+            'on-surface-variant' => '#41574B',
 
             // Outline = neutral borders (text fields, dividers, cards).
-            'outline' => '#E5E5E5',
+            'outline' => '#829688',
 
             // Destructive actions — maps to `variant="destructive"` on components.
             'destructive' => '#B91C1C',
             'on-destructive' => '#FFFFFF',
 
             // Tertiary accent — for highlights, badges, emphasis not covered by primary.
-            'accent' => '#C2410C',
-            'on-accent' => '#FFFFFF',
+            'accent' => '#DEF66D',
+            'on-accent' => '#152820',
         ],
 
         'dark' => [
             // Leave empty or partial to auto-derive from `light` (luminance inversion).
             // Specify any token here to override the derived value.
-            'primary' => '#14B8A6',
-            'on-primary' => '#FFFFFF',
+            'primary' => '#DEF66D',
+            'on-primary' => '#152820',
 
-            'secondary' => '#94A3B8',
-            'on-secondary' => '#0F172A',
+            'secondary' => '#B9D8C4',
+            'on-secondary' => '#172B21',
 
-            'surface' => '#161615',
-            'on-surface' => '#EDEDEC',
-            'background' => '#0A0A0A',
-            'on-background' => '#EDEDEC',
+            'surface' => '#182B23',
+            'on-surface' => '#F0F6EC',
+            'background' => '#101E18',
+            'on-background' => '#F0F6EC',
 
-            'surface-variant' => '#1F1F1E',
-            'on-surface-variant' => '#A1A09A',
+            'surface-variant' => '#243A2F',
+            'on-surface-variant' => '#BDCDC1',
 
-            'outline' => '#3E3E3A',
+            'outline' => '#819B8C',
 
-            'destructive' => '#F87171',
-            'on-destructive' => '#0F172A',
+            'destructive' => '#FFB4AB',
+            'on-destructive' => '#501D19',
 
-            'accent' => '#FDBA74',
-            'on-accent' => '#0F172A',
+            'accent' => '#DEF66D',
+            'on-accent' => '#152820',
         ],
 
         // Corner radii (points / dp).
         'radius-sm' => 4,
-        'radius-md' => 8,
-        'radius-lg' => 16,
+        'radius-md' => 12,
+        'radius-lg' => 20,
         'radius-full' => 9999,
 
         // Font size scale (points / sp).

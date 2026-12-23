@@ -7,9 +7,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const host = '127.0.0.1';
-const port = 8443;
+const port = Number(process.env.RIDERS_LOCAL_HTTPS_PORT ?? 8443);
 const args = process.argv.slice(2);
 const backendPort = Number(args.find(arg => arg !== '--prepare-only') ?? 8000);
+
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('RIDERS_LOCAL_HTTPS_PORT must be a valid HTTPS port.');
+}
 if (!Number.isInteger(backendPort) || backendPort < 1 || backendPort > 65535 || backendPort === port) {
     throw new Error(`Give Laravel a valid HTTP port other than ${port}.`);
 }

@@ -1,6 +1,9 @@
 <?php
 
+use App\Http\Controllers\PrivateRideController;
 use App\Http\Controllers\PrototypeRunController;
+use App\Http\Controllers\RideLeaderController;
+use App\Http\Middleware\PrivateRideApi;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->middleware('throttle:180,1')->group(function (): void {
@@ -13,4 +16,22 @@ Route::prefix('v1')->middleware('throttle:180,1')->group(function (): void {
 
     Route::post('rides/{run}/location-beacon', [PrototypeRunController::class, 'beacon'])
         ->whereUlid('run')->name('prototype.beacon');
+});
+
+Route::prefix('v1')->middleware([PrivateRideApi::class, 'throttle:private-rides'])->name('private-rides.')->group(function (): void {
+    Route::post('leader/login', [RideLeaderController::class, 'login'])->middleware('throttle:ride-login')->name('login');
+    Route::post('leader/logout', [RideLeaderController::class, 'logout'])->name('logout');
+    Route::post('ride-invites/redeem', [PrivateRideController::class, 'join'])->middleware('throttle:ride-join')->name('join');
+    Route::get('rides', [PrivateRideController::class, 'index'])->name('index');
+    Route::post('rides', [PrivateRideController::class, 'store'])->name('store');
+    Route::prefix('rides/{ride}')->where(['ride' => '[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}'])->group(function (): void {
+        Route::get('snapshot', [PrivateRideController::class, 'snapshot'])->name('snapshot');
+        Route::delete('membership', [PrivateRideController::class, 'leave'])->name('leave');
+        Route::put('invite', [PrivateRideController::class, 'replaceInvite'])->name('invite.replace');
+        Route::delete('invite', [PrivateRideController::class, 'revokeInvite'])->name('invite.revoke');
+        Route::delete('members/{member}', [PrivateRideController::class, 'remove'])->whereUlid('member')->name('remove');
+        Route::put('sweep', [PrivateRideController::class, 'setSweep'])->name('sweep');
+        Route::post('start', [PrivateRideController::class, 'start'])->name('start');
+        Route::post('end', [PrivateRideController::class, 'end'])->name('end');
+    });
 });

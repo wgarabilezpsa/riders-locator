@@ -1,0 +1,62 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\User;
+use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\PersonalAccessToken;
+use stdClass;
+
+class RideAccess
+{
+    public function leader(Request $request): User
+    {
+        $token = $request->bearerToken();
+        $access = is_string($token) && preg_match('/\A[0-9]+\|[A-Za-z0-9_-]{16,128}\z/', $token)
+            ? PersonalAccessToken::findToken($token)
+            : null;
+
+        if ($access === null || $access->expires_at === null || $access->expires_at->isPast()
+            || ! $access->can('ride-leader') || ! $access->tokenable instanceof User
+            || ! $access->tokenable->can_lead_rides) {
+            self::fail('invalid_credential', 401);
+        }
+
+        return $access->tokenable->withAccessToken($access);
+    }
+
+    public function member(Request $request, string $ride): stdClass
+    {
+        $token = $request->bearerToken();
+        if (! is_string($token) || ! preg_match('/\A[a-f0-9]{64}\z/', $token)) {
+            self::fail('invalid_credential', 401);
+        }
+
+        $member = DB::table('ride_members')
+            ->join('ride_credentials', 'ride_credentials.member_id', '=', 'ride_members.id')
+            ->where('ride_credentials.token_hash', hash('sha256', $token))
+            ->first([
+                'ride_members.id', 'ride_members.ride_id', 'ride_members.revoked_at',
+                'ride_credentials.revoked_at as credential_revoked_at', 'ride_credentials.expires_at',
+            ]);
+        if ($member === null) {
+            self::fail('invalid_credential', 401);
+        }
+
+        if ($member->ride_id !== $ride) {
+            self::fail('ride_not_found', 404);
+        }
+        if ($member->revoked_at !== null) {
+            self::fail('membership_revoked', 403);
+        }
+
+        return $member;
+    }
+
+    public static function fail(string $code, int $status): never
+    {
+        throw new HttpResponseException(response()->json(['code' => $code], $status, ['Cache-Control' => 'no-store']));
+    }
+}

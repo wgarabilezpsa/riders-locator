@@ -73,7 +73,7 @@ test('a lost join response is replayed after restart and the next launch uses th
     $snapshot = privateRideSnapshot($ride, now()->getTimestampMs());
     Http::fake(function (Request $request) use (&$attempts, &$record, $ride, $token, $snapshot) {
         if ($request->url() === 'https://private-rides.test/api/v1/ride-invites/redeem') {
-            expect($request->data())->toBe(['code' => 'ride-code-example', 'display_name' => 'Jules'])
+            expect($request->data())->toBe(['code' => '01234567', 'display_name' => 'Jules'])
                 ->and($request->hasHeader('Idempotency-Key', $record['key']))->toBeTrue();
             $attempts[] = $request->header('Idempotency-Key');
 
@@ -89,7 +89,7 @@ test('a lost join response is replayed after restart and the next launch uses th
     });
 
     Native::visit('/private-ride')
-        ->set('rideCode', 'ride-code-example')
+        ->set('rideCode', '01234567')
         ->set('displayName', 'Jules')
         ->tap('join-ride')
         ->assertSet('rideCode', '')
@@ -119,10 +119,25 @@ test('the app never submits a join when secure persistence fails', function () {
     Http::fake();
 
     Native::visit('/private-ride')
-        ->set('rideCode', 'ride-code-example')
+        ->set('rideCode', '01234567')
         ->set('displayName', 'Jules')
         ->tap('join-ride')
         ->assertSee('Could not update secure ride storage.');
+
+    Http::assertNothingSent();
+});
+
+test('joining requires eight digits before a request is sent', function () {
+    $record = [];
+    $tick = 1000;
+    simulateRideDevice($record, $tick);
+    Http::fake();
+
+    Native::visit('/private-ride')
+        ->set('rideCode', '1234567A')
+        ->set('displayName', 'Jules')
+        ->tap('join-ride')
+        ->assertSee('Enter an eight-digit ride code');
 
     Http::assertNothingSent();
 });
@@ -139,7 +154,8 @@ test('a retained roster ages live locations offline and clears the room at cutof
             ->pushFailedConnection(),
     ]);
 
-    $screen = Native::visit('/private-ride')->assertSee('Live')->assertSee('Approximate · 25.04, 121.56');
+    $screen = Native::visit('/private-ride')->assertSee('Live')->assertSee('Approximate · 25.04, 121.56')
+        ->assertElement('ride_map', fn (array $node): bool => count(json_decode($node['props']['points'], true)) === 2);
 
     $tick += 21_000;
     $screen->firePoll('refresh')->assertSee('Last seen')->assertSee('The ride may be out of date.');
@@ -147,6 +163,7 @@ test('a retained roster ages live locations offline and clears the room at cutof
     $tick += 280_000;
     $screen->firePoll('refresh')
         ->assertDontSee('25.04, 121.56')
+        ->assertElement('ride_map', fn (array $node): bool => array_column(json_decode($node['props']['points'], true), 'kind') === ['checkpoint'])
         ->assertSee('Mina · Leader')
         ->assertSee('Location unavailable')
         ->assertSee('North café');
@@ -154,6 +171,29 @@ test('a retained roster ages live locations offline and clears the room at cutof
     $tick += 300_000;
     $screen->firePoll('refresh')->assertDontSee('Mina')->assertDontSee('North café')->assertSee('This ride has expired.');
     expect($record)->toBe([]);
+});
+
+test('a member sees the regroup map when the leader moves the ride out of the lobby', function () {
+    $ride = (string) Str::ulid();
+    $record = ['origin' => 'https://private-rides.test', 'ride_id' => $ride, 'member_token' => Str::random(64)];
+    $tick = 1000;
+    simulateRideDevice($record, $tick);
+    $active = privateRideSnapshot($ride, now()->getTimestampMs());
+    $active['pins'] = [['id' => (string) Str::ulid(), 'label' => 'Coffee stop', 'latitude' => 25.01, 'longitude' => 121.01]];
+    $lobby = array_replace($active, ['ride' => array_replace($active['ride'], ['status' => 'lobby'])]);
+    Http::fake(['https://private-rides.test/api/v1/rides/'.$ride.'/snapshot' => Http::sequence()->push($lobby)->push($active)]);
+
+    $screen = Native::visit('/private-ride')->assertSee('Lobby')->assertMissingElement('ride_map');
+    $tick += 5000;
+    $screen->firePoll('refresh')
+        ->assertSee('Active ride')
+        ->assertElement('column', fn (array $node): bool => count($node['children'] ?? []) === 2
+            && in_array(1024, array_column(json_decode($node['props']['_variants'] ?? '[]', true), 'min'), true))
+        ->assertElement('ride_map', function (array $node): bool {
+            $points = json_decode($node['props']['points'], true);
+
+            return array_column($points, 'kind') === ['checkpoint', 'leader', 'pin'];
+        });
 });
 
 test('an offline launch offers a retry and confirmed access loss clears the saved membership', function () {

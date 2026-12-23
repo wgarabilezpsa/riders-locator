@@ -78,7 +78,7 @@ return [
     |
     */
 
-    'start_url' => env('NATIVEPHP_START_URL', '/'),
+    'start_url' => env('NATIVEPHP_START_URL', env('RIDERS_RIDE_API_ORIGIN') || env('RIDERS_RIDE_PILOT_ENROLLMENT', false) ? '/private-ride' : '/'),
 
     /*
     |--------------------------------------------------------------------------

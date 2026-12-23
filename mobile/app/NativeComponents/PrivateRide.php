@@ -41,7 +41,15 @@ class PrivateRide extends NativeComponent
 
     public function mount(): void
     {
-        $this->origin = app(RideApi::class)->origin();
+        $origin = app(RideApi::class)->origin();
+        if ($origin !== $this->origin) {
+            $this->record = [];
+            $this->snapshot = null;
+            $this->storageReady = $this->confirmLeaving = false;
+            $this->syncedAt = $this->nextPollAt = $this->throttledUntil = $this->failedPolls = 0;
+            $this->rideCode = $this->displayName = $this->message = '';
+        }
+        $this->origin = $origin;
         if ($this->origin === null) {
             return;
         }
@@ -67,8 +75,8 @@ class PrivateRide extends NativeComponent
 
         $code = trim($this->rideCode);
         $name = trim($this->displayName);
-        if ($code === '' || strlen($code) > 160 || $name === '' || mb_strlen($name) > 80) {
-            $this->message = 'Enter a ride code and a display name up to 80 characters.';
+        if (! preg_match('/\A[0-9]{8}\z/', $code) || $name === '' || mb_strlen($name) > 80) {
+            $this->message = 'Enter an eight-digit ride code and a display name up to 80 characters.';
 
             return;
         }
@@ -83,6 +91,11 @@ class PrivateRide extends NativeComponent
 
     public function onResume(): void
     {
+        if (app(RideApi::class)->origin() !== $this->origin) {
+            $this->mount();
+
+            return;
+        }
         $this->nextPollAt = 0;
         $this->refresh();
     }
@@ -190,6 +203,8 @@ class PrivateRide extends NativeComponent
             }
         }
 
+        $roster = $this->snapshot?->rosterAt($this->snapshot->serverTime + $age) ?? [];
+
         return view('native.private-ride', [
             'configured' => $this->origin !== null,
             'storageReady' => $this->storageReady,
@@ -197,7 +212,8 @@ class PrivateRide extends NativeComponent
             'joined' => isset($this->record['ride_id']),
             'snapshot' => $this->snapshot,
             'syncAge' => intdiv($age, 1000),
-            'roster' => $this->snapshot?->rosterAt($this->snapshot->serverTime + $age) ?? [],
+            'roster' => $roster,
+            'mapPoints' => $this->snapshot?->mapPoints($roster) ?? [],
             'confirmLeaving' => $this->confirmLeaving,
             'message' => $this->message,
         ]);
@@ -231,7 +247,8 @@ class PrivateRide extends NativeComponent
         $message = match ($response->json('code')) {
             'invalid_invite', 'invite_revoked', 'invite_expired' => 'This ride code is unavailable. Ask the leader for a current code.',
             'room_full' => 'This ride already has 20 members.',
-            'replay_expired', 'replay_unavailable' => 'Ask the leader to clear your previous entry and give you a current code.',
+            'replay_expired', 'replay_unavailable', 'idempotency_conflict' => 'Ask the leader to clear your previous entry and give you a current code.',
+            'ride_closed' => 'This ride has ended.',
             default => $response->status() === 422 ? 'Check the ride code and display name, then try again.' : null,
         };
         if ($message !== null) {
@@ -250,6 +267,9 @@ class PrivateRide extends NativeComponent
 
     private function roomAccessEnded(Response $response): bool
     {
+        if ($response->json('code') === 'pilot_access_denied') {
+            return false;
+        }
         $status = $response->status();
         if ($status !== 410 && ! in_array($status, [401, 403], true)
             && ! ($status === 404 && $response->json('code') === 'ride_not_found')) {

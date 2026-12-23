@@ -7,12 +7,14 @@ use Illuminate\Support\Str;
 final readonly class RideSnapshot
 {
     private function __construct(
+        public string $id,
         public string $title,
         public string $status,
         public int $expiresAt,
         public int $serverTime,
         public ?array $checkpoint,
         private array $members,
+        private array $pins,
     ) {}
 
     public static function fromResponse(mixed $data, string $rideId): ?self
@@ -42,7 +44,45 @@ final readonly class RideSnapshot
             }
         }
 
-        return new self($ride['title'], $ride['status'], $ride['expires_at'], $serverTime, $checkpoint, $members);
+        $pins = $data['pins'] ?? [];
+        $pins = is_array($pins) ? array_slice($pins, 0, 20) : [];
+
+        return new self($ride['id'], $ride['title'], $ride['status'], $ride['expires_at'], $serverTime, $checkpoint, $members, $pins);
+    }
+
+    public function mapPoints(array $roster): array
+    {
+        $points = [];
+        if ($this->checkpoint !== null) {
+            $points[] = $this->mapPoint('checkpoint', 'checkpoint', $this->checkpoint['label'], 'Official regroup point', $this->checkpoint);
+        }
+        foreach ($roster as $rider) {
+            $position = $rider['position'];
+            if ($position !== null) {
+                $kind = $position['status'] === 'Live' ? $rider['role'] : 'stale';
+                $detail = ucfirst($rider['role']).' · '.$position['status'].($position['approximate'] ? ' · Approximate' : '');
+                $points[] = $this->mapPoint('rider-'.$rider['id'], $kind, $rider['name'], $detail, $position);
+            }
+        }
+        foreach ($this->pins as $pin) {
+            if (self::hasCoordinates($pin) && is_string($pin['id'] ?? null) && is_string($pin['label'] ?? null)) {
+                $points[] = $this->mapPoint('pin-'.$pin['id'], 'pin', $pin['label'], 'Member pin', $pin);
+            }
+        }
+
+        return $points;
+    }
+
+    private function mapPoint(string $id, string $kind, string $label, string $detail, array $position): array
+    {
+        return [
+            'id' => $id,
+            'kind' => $kind,
+            'label' => $label,
+            'detail' => $detail,
+            'latitude' => (float) $position['latitude'],
+            'longitude' => (float) $position['longitude'],
+        ];
     }
 
     public function rosterAt(int $serverTime): array
