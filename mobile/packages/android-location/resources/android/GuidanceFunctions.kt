@@ -41,6 +41,7 @@ internal data class GuidanceLaunch(
     val mode: String,
     val routeUrl: URI?,
     val expiresAt: Long,
+    val room: GuidanceRoom? = null,
     val id: String = UUID.randomUUID().toString(),
 ) {
     companion object {
@@ -59,6 +60,11 @@ internal data class GuidanceLaunch(
 }
 
 object GuidanceFunctions {
+    class Watching(@Suppress("UNUSED_PARAMETER") activity: FragmentActivity) : BridgeFunction {
+        override fun execute(parameters: Map<String, Any>): Map<String, Any> =
+            result(GuidanceRoom.watching(parameters["rideId"] as? String))
+    }
+
     class Available(private val activity: FragmentActivity) : BridgeFunction {
         override fun execute(parameters: Map<String, Any>): Map<String, Any> =
             result(guidanceIntent(activity, parameters) != null)
@@ -70,6 +76,9 @@ object GuidanceFunctions {
             val mode = parameters["mode"] as? String ?: return result(false)
             val remaining = (parameters["remainingMs"] as? Number)?.toLong() ?: return result(false)
             if (remaining !in 1L..43_200_000L) return result(false)
+            val room = if (parameters.containsKey("rideId")) {
+                GuidanceRoom.from(activity, parameters) ?: return result(false)
+            } else null
             val destination = GuidanceDestination.from(
                 parameters["label"] as? String,
                 (parameters["latitude"] as? Number)?.toDouble() ?: Double.NaN,
@@ -80,6 +89,7 @@ object GuidanceFunctions {
                     GuidanceLaunch.attach(intent, GuidanceLaunch(
                         destination, mode, valhallaEndpoint(parameters["routeUrl"] as? String),
                         SystemClock.elapsedRealtime() + remaining,
+                        room,
                     ))
                     activity.startActivity(intent)
                 }

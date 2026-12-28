@@ -1,7 +1,6 @@
 package com.riders.location
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.fragment.app.FragmentActivity
@@ -54,14 +53,20 @@ object LocationFunctions {
             val serverTime = (parameters["serverTimeMs"] as? Number)?.toLong() ?: return failure()
             val upload = httpsUri(parameters["uploadUrl"]) ?: return failure()
             val revoke = httpsUri(parameters["revokeUrl"]) ?: return failure()
-            if (!TOKEN.matches(uploadToken) || !TOKEN.matches(revokeToken) || !GENERATION.matches(generation)
+            val pilotKey = parameters["pilotKey"] as? String
+            val privateRide = upload.path.endsWith("/location-beacon") && RIDE_PATH.matches(upload.path)
+            if (!TOKEN.matches(uploadToken) || !GENERATION.matches(generation)
+                || (!TOKEN.matches(revokeToken) && !(privateRide && LEADER_TOKEN.matches(revokeToken)))
+                || (pilotKey != null && (!privateRide || !TOKEN.matches(pilotKey)))
+                || (privateRide && (upload.rawQuery != null || revoke.rawPath != upload.rawPath.removeSuffix("location-beacon") + "sharing"
+                    || revoke.rawQuery != "generation=$generation"))
                 || serverTime <= 0 || duration !in 1L..43_200_000L || upload.host != revoke.host || upload.port != revoke.port
                 || activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
             ) {
                 return failure()
             }
 
-            val session = LocationSession(generation, upload, uploadToken, revoke, revokeToken, duration, serverTime)
+            val session = LocationSession(generation, upload, uploadToken, revoke, revokeToken, duration, serverTime, pilotKey)
             return mapOf("success" to LocationSharingService.start(activity, session))
         }
 
@@ -74,12 +79,7 @@ object LocationFunctions {
     class Stop(private val activity: FragmentActivity) : BridgeFunction {
         override fun execute(parameters: Map<String, Any>): Map<String, Any> {
             val generation = parameters["generation"] as? String ?: return mapOf("success" to false)
-            if (LocationSharingService.canStop(generation)) {
-                activity.startService(Intent(activity, LocationSharingService::class.java).apply {
-                    action = LocationSharingService.STOP
-                    putExtra(LocationSharingService.GENERATION, generation)
-                })
-            }
+            LocationSharingService.stop(activity, generation)
             return mapOf("success" to true)
         }
     }
@@ -92,6 +92,8 @@ object LocationFunctions {
     }
 
     private val TOKEN = Regex("[a-f0-9]{64}")
+    private val LEADER_TOKEN = Regex("[0-9]+\\|[A-Za-z0-9_-]{16,128}")
+    private val RIDE_PATH = Regex("/api/v1/rides/[0-7][0-9A-HJKMNP-TV-Z]{25}/location-beacon")
     private val GENERATION = Regex("[0-7][0-9A-HJKMNP-TV-Z]{25}", RegexOption.IGNORE_CASE)
     @Volatile private var notificationPermissionRequested = false
 }

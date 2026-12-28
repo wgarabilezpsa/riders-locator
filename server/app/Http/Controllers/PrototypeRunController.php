@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\PrototypeRun;
+use App\Services\LocationFix;
+use App\Services\PrivateRides;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -81,40 +83,21 @@ class PrototypeRunController extends Controller
 
     public function beacon(Request $request, string $run): Response
     {
+        if (config('rides.enabled') && (! config('prototype.enabled') || DB::table('rides')->where('id', strtoupper($run))->exists())) {
+            app(PrivateRides::class)->beacon($request, strtoupper($run));
+
+            return response()->noContent(204, ['Cache-Control' => 'no-store']);
+        }
+
         return $this->withRun($request, $run, 'upload_token_hash', function (PrototypeRun $run, int $now) use ($request): Response {
-            $data = Validator::make($request->json()->all(), [
-                'latitude' => ['required', 'numeric', 'between:-90,90'],
-                'longitude' => ['required', 'numeric', 'between:-180,180'],
-                'accuracy' => ['required', 'numeric', 'min:0'],
-                'timestamp' => ['required', 'integer:strict', 'min:1'],
-            ])->validate();
-
-            if (! is_finite((float) $data['accuracy'])) {
-                return $this->json(['code' => 'invalid_accuracy'], 422);
+            $fix = LocationFix::newerThan($request, $now, $run->sharing_started_at, $run->expires_at, $run->last_capture_at);
+            if ($fix !== null) {
+                $run->update([
+                    'last_capture_at' => $fix['captured_at'],
+                    'location_expires_at' => $fix['expires_at'],
+                    'location' => $fix,
+                ]);
             }
-
-            $capture = $data['timestamp'];
-            if ($capture < $now - 30_000 || $capture > $now + 5_000 || $capture < $run->sharing_started_at - 5_000) {
-                return $this->json(['code' => 'fix_outside_capture_window'], 422);
-            }
-
-            if ($run->last_capture_at !== null && $capture <= $run->last_capture_at) {
-                return response()->noContent();
-            }
-
-            $expiry = min(min($capture, $now) + 300_000, $run->expires_at);
-            $run->update([
-                'last_capture_at' => $capture,
-                'location_expires_at' => $expiry,
-                'location' => [
-                    'latitude' => (float) $data['latitude'],
-                    'longitude' => (float) $data['longitude'],
-                    'accuracy' => (float) $data['accuracy'],
-                    'captured_at' => $capture,
-                    'received_at' => $now,
-                    'expires_at' => $expiry,
-                ],
-            ]);
 
             return response()->noContent();
         });

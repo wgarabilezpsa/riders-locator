@@ -1,5 +1,5 @@
 <native:scroll-view class="flex-1 safe-area bg-theme-background">
-    <native:column class="w-full max-w-[1120px] self-center gap-4 p-4">
+    <native:column class="w-full gap-4 p-4 lg:px-8">
         @if ($snapshot === null && (! $configured || ! $storageReady || $pendingJoin || $joined))
             <native:row class="w-full items-center gap-4 rounded-2xl bg-[#102820] p-5">
                 <native:image src="images/riders-locator.png" alt="" class="h-16 w-16 rounded-xl object-cover" />
@@ -44,12 +44,12 @@
                         @if ($snapshot->status === 'active')
                             @include('native.ride-map-panel')
                         @else
-                            @include('native.ride-checkpoint')
+                            @include('native.ride-itinerary', ['stops' => $snapshot->stops, 'canEdit' => false, 'isLeader' => false])
                         @endif
                     </native:column>
                     <native:column class="gap-4 lg:flex-1">
                         @if ($snapshot->status === 'active')
-                            @include('native.ride-checkpoint')
+                            @include('native.ride-itinerary', ['stops' => $snapshot->stops, 'canEdit' => false, 'isLeader' => false])
                         @endif
                         @include('native.ride-roster', ['canManage' => false])
                     </native:column>
@@ -68,7 +68,7 @@
                 <native:button label="Leave ride" variant="text" ref="leave-ride" @press="askToLeave" />
             @endif
         @endif
-        @if (config('rides.pilot_enrollment'))
+        @if (config('rides.pilot_enrollment') && $snapshot === null)
             <native:button label="Wireless setup" variant="text" ref="wireless-setup" @navigate="'/pilot-access'" />
         @endif
     </native:column>

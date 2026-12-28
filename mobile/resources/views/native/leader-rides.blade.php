@@ -1,5 +1,5 @@
 <native:scroll-view class="flex-1 safe-area bg-theme-background">
-    <native:column class="w-full max-w-[1120px] self-center gap-4 p-4">
+    <native:column class="w-full gap-4 p-4 lg:px-8">
         @if ($snapshot === null)
             <native:row class="w-full items-center gap-4 rounded-2xl bg-[#102820] p-5">
                 <native:image src="images/riders-locator.png" alt="" class="h-16 w-16 rounded-xl object-cover" />
@@ -42,10 +42,7 @@
                     <native:select label="Ride mode" :options="['Scooter', 'Motorcycle']" native:model="mode" />
                 </native:column>
                 <native:column class="gap-4 rounded-2xl bg-theme-surface p-5 lg:flex-1">
-                    <native:text class="text-xl font-bold text-theme-on-surface">Regroup point</native:text>
-                    <native:outlined-text-input label="Place name" native:model="checkpoint" />
-                    <native:outlined-text-input label="Latitude" native:model="latitude" />
-                    <native:outlined-text-input label="Longitude" native:model="longitude" />
+                    @include('native.ride-itinerary', ['canEdit' => true, 'isLeader' => true])
                     <native:button label="Create ride" ref="leader-create" class="min-h-12 w-full" @press="create" />
                 </native:column>
             </native:column>
@@ -70,7 +67,7 @@
                         @if ($snapshot->status === 'active')
                             @include('native.ride-map-panel')
                         @else
-                            @include('native.ride-checkpoint')
+                            @include('native.ride-itinerary', ['canEdit' => true, 'isLeader' => true])
                         @endif
                         @if ($canManage)
                             @include('native.leader-invite')
@@ -78,7 +75,7 @@
                     </native:column>
                     <native:column class="gap-4 lg:flex-1">
                         @if ($snapshot->status === 'active')
-                            @include('native.ride-checkpoint')
+                            @include('native.ride-itinerary', ['canEdit' => false, 'isLeader' => true])
                         @endif
                         @include('native.ride-roster')
                     </native:column>

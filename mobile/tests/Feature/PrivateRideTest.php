@@ -1,5 +1,7 @@
 <?php
 
+use App\Services\PrototypeLocation;
+use App\Services\RideSnapshot;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -7,9 +9,171 @@ use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\Testing\Native;
 
 beforeEach(function () {
-    config(['rides.api_origin' => 'https://private-rides.test']);
+    config(['rides.api_origin' => 'https://private-rides.test', 'rides.pilot_enrollment' => false]);
     Http::preventStrayRequests();
 });
+
+test('private sharing is opt-in and a pending stop is reconciled without restarting GPS', function (string $role) {
+    $origin = 'https://private-rides.test';
+    $ride = (string) Str::ulid();
+    $generation = (string) Str::ulid();
+    $token = $role === 'leader' ? '31|'.Str::random(40) : str_repeat('a', 64);
+    $pilotKey = str_repeat('c', 64);
+    $upload = str_repeat('b', 64);
+    $now = now()->getTimestampMs();
+    $url = $origin.'/api/v1/rides/'.$ride;
+    $snapshot = privateRideSnapshot($ride, $now);
+    $member = $role === 'leader' ? 0 : 1;
+    $snapshot['members'][$member]['sharing'] = false;
+    $snapshot['members'][$member]['location'] = null;
+    $snapshot['viewer'] = ['member_id' => $snapshot['members'][$member]['id'], 'generation' => null];
+    $slots = [
+        'pilot' => ['origin' => $origin, 'key' => $pilotKey],
+        $role => ['origin' => $origin, 'ride_id' => $ride, $role.'_token' => $token],
+    ];
+    config(['rides.pilot_enrollment' => true]);
+    FakeBridge::enable()
+        ->respondTo('RidersLocation.ReadRide', function (array $params) use (&$slots): array {
+            return isset($slots[$params['slot']]) ? ['value' => json_encode($slots[$params['slot']])] : ['status' => 'empty'];
+        })
+        ->respondTo('RidersLocation.WriteRide', function (array $params) use (&$slots): array {
+            $slots[$params['slot']] = json_decode($params['value'], true);
+
+            return ['success' => true];
+        });
+    $stops = 0;
+    Http::fake(function (Request $request) use ($url, $token, $pilotKey, $upload, $generation, $now, &$stops, &$snapshot) {
+        expect($request->hasHeader('Authorization', 'Bearer '.$token))->toBeTrue()
+            ->and($request->hasHeader('X-Riders-Pilot-Key', $pilotKey))->toBeTrue();
+        if ($request->url() === $url.'/snapshot') {
+            return Http::response($snapshot);
+        }
+        if ($request->method() === 'POST') {
+            expect($request->hasHeader('Idempotency-Key'))->toBeTrue();
+            $snapshot['viewer']['generation'] = $generation;
+
+            return Http::response([
+                'generation' => $generation, 'upload_token' => $upload,
+                'upload_endpoint' => parse_url($url, PHP_URL_PATH).'/location-beacon',
+                'server_time' => $now, 'expires_at' => $now + 600_000,
+            ], 201);
+        }
+        expect($request->url())->toBe($url.'/sharing?generation='.$generation);
+        if (++$stops === 1) {
+            return Http::failedConnection()($request);
+        }
+        $snapshot['viewer']['generation'] = null;
+
+        return Http::response('', 204);
+    });
+    $location = Mockery::mock(PrototypeLocation::class);
+    $location->shouldReceive('prepare')->twice()->andReturn('permission_required', 'ready');
+    $location->shouldReceive('start')->once()->withArgs(fn (array $session) => $session['uploadToken'] === $upload
+        && $session['revokeToken'] === $token && $session['pilotKey'] === $pilotKey
+        && $session['uploadUrl'] === $url.'/location-beacon' && $session['revokeUrl'] === $url.'/sharing?generation='.$generation
+    )->andReturnTrue();
+    $location->shouldReceive('stop')->with($generation)->twice();
+    $this->instance(PrototypeLocation::class, $location);
+    $page = $role === 'leader' ? '/leader-rides' : '/private-ride';
+    $screen = Native::visit($page)->assertSee('GPS sharing off')->tap('start-sharing')->assertSee('Allow precise location');
+    Http::assertSentCount(1);
+    $screen->tap('start-sharing')->assertSee('GPS sharing on')->tap('stop-sharing')->assertSee('Stop pending');
+    expect($slots['sharing']['stop'])->toBeTrue()->and($slots['sharing'])->not->toHaveKey('upload_token');
+    Native::visit($page)->assertSee('GPS sharing off');
+    expect($slots['sharing'])->toBe([])->and($stops)->toBe(2);
+})->with(['leader', 'member']);
+
+test('a lost sharing response can be retried with the saved key after restart and explicit consent', function () {
+    $origin = 'https://private-rides.test';
+    $ride = (string) Str::ulid();
+    $token = Str::random(64);
+    $generation = (string) Str::ulid();
+    $slots = ['member' => ['origin' => $origin, 'ride_id' => $ride, 'member_token' => $token]];
+    FakeBridge::enable()
+        ->respondTo('RidersLocation.ReadRide', function (array $params) use (&$slots): array {
+            return isset($slots[$params['slot']]) ? ['value' => json_encode($slots[$params['slot']])] : ['status' => 'empty'];
+        })
+        ->respondTo('RidersLocation.WriteRide', function (array $params) use (&$slots): array {
+            $slots[$params['slot']] = json_decode($params['value'], true);
+
+            return ['success' => true];
+        });
+    $now = now()->getTimestampMs();
+    $snapshot = privateRideSnapshot($ride, $now);
+    $snapshot['viewer'] = ['member_id' => $snapshot['members'][1]['id'], 'generation' => $generation];
+    $snapshot['members'][1]['sharing'] = true;
+    $url = $origin.'/api/v1/rides/'.$ride;
+    Http::fake([
+        $url.'/snapshot' => Http::sequence()->push(privateRideSnapshot($ride, $now))->push($snapshot),
+        $url.'/sharing' => Http::sequence()->pushFailedConnection()->push([
+            'generation' => $generation, 'upload_token' => str_repeat('b', 64),
+            'upload_endpoint' => parse_url($url, PHP_URL_PATH).'/location-beacon',
+            'server_time' => $now, 'expires_at' => $now + 600_000,
+        ], 201),
+    ]);
+    $location = Mockery::mock(PrototypeLocation::class);
+    $location->shouldReceive('prepare')->twice()->andReturn('ready');
+    $location->shouldReceive('start')->once()->andReturnTrue();
+    $this->instance(PrototypeLocation::class, $location);
+
+    Native::visit('/private-ride')->tap('start-sharing')->assertSee('Start pending');
+    $key = $slots['sharing']['key'];
+    $screen = Native::visit('/private-ride')->assertSee('Start pending')->assertSee('Stop sharing');
+    Http::assertSentCount(3);
+    $screen->tap('start-sharing')->assertSee('GPS sharing on')->assertDontSee('Start pending');
+    expect($slots['sharing']['generation'])->toBe($generation);
+    expect(Http::recorded(fn (Request $request) => $request->url() === $url.'/sharing'
+        && $request->hasHeader('Idempotency-Key', $key)))->toHaveCount(2);
+});
+
+test('a delayed stop after restart leaves a newer generation visible and independently stoppable', function (string $role) {
+    $origin = 'https://private-rides.test';
+    $ride = (string) Str::ulid();
+    $old = (string) Str::ulid();
+    $new = (string) Str::ulid();
+    $token = $role === 'leader' ? '31|'.Str::random(40) : Str::random(64);
+    $slots = [
+        $role => ['origin' => $origin, 'ride_id' => $ride, $role.'_token' => $token],
+        'sharing' => [
+            'origin' => $origin, 'ride_id' => $ride, 'account' => hash('sha256', $token),
+            'generation' => $old, 'stop' => true,
+        ],
+    ];
+    FakeBridge::enable()
+        ->respondTo('RidersLocation.ReadRide', fn (array $params) => ['value' => json_encode($slots[$params['slot']])])
+        ->respondTo('RidersLocation.WriteRide', function (array $params) use (&$slots): array {
+            $slots[$params['slot']] = json_decode($params['value'], true);
+
+            return ['success' => true];
+        });
+    $location = Mockery::mock(PrototypeLocation::class);
+    $location->shouldReceive('stop')->once()->with($old);
+    $location->shouldReceive('stop')->once()->with($new);
+    $location->shouldNotReceive('start');
+    $this->instance(PrototypeLocation::class, $location);
+
+    $snapshot = privateRideSnapshot($ride, now()->getTimestampMs());
+    $index = $role === 'leader' ? 0 : 1;
+    $snapshot['members'][$index]['sharing'] = true;
+    $snapshot['members'][$index]['location'] = $snapshot['members'][0]['location'];
+    $snapshot['members'][$index]['location']['latitude'] = 24.75;
+    $snapshot['viewer'] = ['member_id' => $snapshot['members'][$index]['id'], 'generation' => $new];
+    $url = $origin.'/api/v1/rides/'.$ride;
+    Http::fake([
+        $url.'/sharing?generation='.$old => Http::response('', 204),
+        $url.'/snapshot' => Http::response($snapshot),
+        $url.'/sharing?generation='.$new => Http::response('', 204),
+    ]);
+
+    $screen = Native::visit($role === 'leader' ? '/leader-rides' : '/private-ride')
+        ->assertSee('GPS sharing on')
+        ->assertDontSee('Location sharing stopped.')
+        ->assertSee('24.75, 121.56');
+    expect($slots['sharing'])->toBe([]);
+    Http::assertSentCount(2);
+    $screen->tap('stop-sharing')->assertSee('GPS sharing off')->assertDontSee('24.75, 121.56');
+    Http::assertSentCount(3);
+})->with(['leader', 'member']);
 
 function simulateRideDevice(array &$record, int &$tick): FakeBridge
 {
@@ -61,6 +225,90 @@ test('private rides are available from the prototype home when an HTTPS ride API
 
     config(['rides.api_origin' => 'http://private-rides.test']);
     Native::visit('/')->assertSee('Two-phone location test')->assertDontSee('Private rides');
+
+    config(['rides.api_origin' => '', 'rides.pilot_enrollment' => true]);
+    Native::visit('/')->tap('private-rides')->assertNavigatedTo('/private-ride');
+    Native::visit('/private-ride')->tap('wireless-setup')->assertNavigatedTo('/pilot-access');
+});
+
+test('a rider can share a fixed pin, rename it, navigate to it and remove it without publishing GPS', function () {
+    $ride = (string) Str::ulid();
+    $origin = 'https://private-rides.test';
+    $token = Str::random(64);
+    $record = ['origin' => $origin, 'ride_id' => $ride, 'member_token' => $token];
+    $tick = 1000;
+    $bridge = simulateRideDevice($record, $tick)
+        ->respondTo('RidersLocation.MapCenter', ['latitude' => 24.75, 'longitude' => 121.5]);
+    $snapshot = privateRideSnapshot($ride, now()->getTimestampMs());
+    $snapshot['ride']['mode'] = 'motorcycle';
+    $snapshot['checkpoint']['revision'] = 3;
+    $member = $snapshot['members'][1]['id'];
+    $snapshot['viewer'] = ['member_id' => $member, 'generation' => null];
+    $pin = ['id' => (string) Str::ulid(), 'member_id' => $member, 'author' => 'Jules', 'revision' => 1,
+        'label' => 'Cafe', 'latitude' => 24.75, 'longitude' => 121.5];
+    $updated = ['label' => 'Bakery', 'revision' => 2] + $pin;
+    $url = $origin.'/api/v1/rides/'.$ride;
+    Http::fake([
+        $url.'/snapshot' => Http::sequence()->push($snapshot)
+            ->push($snapshot + ['pins' => [$pin]])->push($snapshot + ['pins' => [$updated]])->push($snapshot),
+        $url.'/pin' => Http::response('', 204),
+    ]);
+    $bridge->respondTo('RidersLocation.OpenGuidance', fn (array $params) => ['success' => $params['label'] === 'Bakery']);
+    $screen = Native::visit('/private-ride', platform: 'android')->tap('edit-pin')->set('pinLabel', 'Cafe')
+        ->tap('pick-pin')->tap('save-pin')->assertSee('Cafe')->assertSee('Jules · 24.75, 121.5')
+        ->assertDontSee('Set regroup point')->tap('edit-pin')->assertSet('pinLabel', 'Cafe')
+        ->set('pinLabel', 'Bakery')->tap('save-pin')->assertSee('Bakery');
+    $screen->tap('directions-'.$pin['id'])->assertDontSee('Guidance is unavailable')
+        ->tap('regroup-directions')->assertSee('Guidance is unavailable')
+        ->assertSee('North café')->tap('remove-pin-'.$pin['id'])->assertDontSee('Bakery');
+    $bridge->assertCalled('RidersLocation.OpenGuidance', fn (array $params) => $params['mode'] === 'motorcycle'
+        && $params['rideId'] === $ride && $params['origin'] === $origin && $params['token'] === $token
+        && $params['label'] === 'Bakery' && $params['latitude'] === 24.75 && $params['longitude'] === 121.5
+        && $params['remainingMs'] === 600_000 && $params['checkpointRevision'] === 3);
+    $bridge->assertCalled('RidersLocation.OpenGuidance', fn (array $params) => $params['label'] === 'North café');
+    Http::assertSent(fn (Request $request) => $request->method() === 'PUT' && $request->url() === $url.'/pin'
+        && $request->data() === ['label' => 'Bakery', 'latitude' => 24.75, 'longitude' => 121.5]);
+    Http::assertNotSent(fn (Request $request) => str_ends_with($request->url(), '/sharing'));
+    $bridge->assertNotCalled('RidersLocation.Start');
+});
+
+test('a one-time device fix can be used for a pin without starting a sharing session', function () {
+    $ride = (string) Str::ulid();
+    $record = ['origin' => 'https://private-rides.test', 'ride_id' => $ride, 'member_token' => Str::random(64)];
+    $tick = 1000;
+    $bridge = simulateRideDevice($record, $tick)
+        ->respondTo('RidersLocation.PinLocation', ['latitude' => 25.2, 'longitude' => 121.3]);
+    Http::fake(['*/snapshot' => Http::response(privateRideSnapshot($ride, now()->getTimestampMs())), '*/pin' => Http::response('', 204)]);
+    Native::visit('/private-ride')->tap('edit-pin')->set('pinLabel', 'Waiting here')
+        ->tap('pin-location')->assertSee('Location captured')->tap('save-pin')->assertSee('GPS sharing off');
+    Http::assertSent(fn (Request $request) => $request->method() === 'PUT'
+        && $request->data() === ['label' => 'Waiting here', 'latitude' => 25.2, 'longitude' => 121.3]);
+    $bridge->assertNotCalled('RidersLocation.Start');
+});
+
+test('riders see the ordered plan in the lobby and the current checkpoint on the active map', function () {
+    $ride = (string) Str::ulid();
+    $record = ['origin' => 'https://private-rides.test', 'ride_id' => $ride, 'member_token' => Str::random(64)];
+    $tick = 1000;
+    simulateRideDevice($record, $tick);
+    $lobby = privateRideSnapshot($ride, now()->getTimestampMs());
+    $lobby['ride']['status'] = 'lobby';
+    $lobby['stops'] = [
+        $lobby['checkpoint'],
+        ['label' => 'City Hall', 'latitude' => 25.03, 'longitude' => 121.56],
+        ['label' => 'Station', 'latitude' => 25.05, 'longitude' => 121.57],
+    ];
+    $active = $lobby;
+    $active['ride']['status'] = 'active';
+    $active['checkpoint'] = $active['stops'][1];
+    $active['current_stop'] = 1;
+    Http::fake(['*/snapshot' => Http::sequence()->push($lobby)->push($active)]);
+
+    Native::visit('/private-ride')->assertSee('First stop')->assertSee('City Hall')->assertSee('Station')
+        ->assertDontSee('Advance to this stop')->assertMissingElement('ride_map');
+    Native::visit('/private-ride')->assertSee('Current regroup point')->assertSee('Next stop')->assertElement('ride_map');
+    $snapshot = RideSnapshot::fromResponse($active, $ride);
+    expect(array_column($snapshot->mapPoints([]), 'kind'))->toBe(['stop-1', 'checkpoint', 'stop-3']);
 });
 
 test('a lost join response is replayed after restart and the next launch uses the saved member token', function () {

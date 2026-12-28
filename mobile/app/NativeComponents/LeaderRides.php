@@ -2,6 +2,9 @@
 
 namespace App\NativeComponents;
 
+use App\Concerns\PlansRide;
+use App\Concerns\RidePlaces;
+use App\Concerns\SharesRideLocation;
 use App\Services\RideApi;
 use App\Services\RideDevice;
 use App\Services\RideSnapshot;
@@ -15,6 +18,8 @@ use Native\Mobile\Edge\NativeComponent;
 
 class LeaderRides extends NativeComponent
 {
+    use PlansRide, RidePlaces, SharesRideLocation;
+
     public string $email = '';
 
     public string $password = '';
@@ -22,12 +27,6 @@ class LeaderRides extends NativeComponent
     public string $title = '';
 
     public string $displayName = '';
-
-    public string $checkpoint = '';
-
-    public string $latitude = '';
-
-    public string $longitude = '';
 
     public string $mode = 'Scooter';
 
@@ -75,6 +74,9 @@ class LeaderRides extends NativeComponent
         if (($stored['origin'] ?? null) === $this->origin && is_string($stored['leader_token'] ?? null)) {
             $this->token = $stored['leader_token'];
             $this->ride = Str::isUlid($stored['ride_id'] ?? '') ? $stored['ride_id'] : null;
+            if ($this->ride !== null) {
+                $this->restoreSharing($this->ride);
+            }
         }
         $this->refresh();
     }
@@ -130,7 +132,9 @@ class LeaderRides extends NativeComponent
     #[Poll(3000)]
     public function pollRide(): void
     {
-        if ($this->ride !== null) {
+        $this->pollSearch();
+        $this->pollPinLocation();
+        if ($this->ride !== null && ! $this->guidanceWatching()) {
             $this->refresh();
         }
     }
@@ -147,27 +151,24 @@ class LeaderRides extends NativeComponent
         }
         $title = trim($this->title);
         $name = trim($this->displayName);
-        $point = trim($this->checkpoint);
         $mode = match ($this->mode) {
             'Scooter' => 'motor_scooter',
             'Motorcycle' => 'motorcycle',
             default => null,
         };
         if ($title === '' || mb_strlen($title) > 120 || $name === '' || mb_strlen($name) > 80
-            || $point === '' || mb_strlen($point) > 120 || $mode === null
-            || ! is_numeric($this->latitude) || ! is_numeric($this->longitude)
-            || abs((float) $this->latitude) > 90 || abs((float) $this->longitude) > 180) {
-            $this->message = 'Enter a ride title, your display name, and a regroup point with valid coordinates.';
+            || $this->stops === [] || $mode === null) {
+            $this->message = 'Enter a ride title and display name, then add at least one stop.';
 
             return;
         }
         $response = $this->send(fn (RideApi $api) => $api->createRide($this->token, [
             'title' => $title, 'display_name' => $name, 'mode' => $mode,
-            'checkpoint' => ['label' => $point, 'latitude' => (float) $this->latitude, 'longitude' => (float) $this->longitude],
+            'stops' => $this->stops,
         ]), 'Could not confirm creation. Refresh your rides before trying again.');
         $id = $response?->json('ride_id');
         if (is_string($id) && Str::isUlid($id)) {
-            $this->title = $this->checkpoint = $this->latitude = $this->longitude = '';
+            $this->title = '';
             $this->openRide($id, $this->inviteCode($response->json('code')));
         }
     }
@@ -181,6 +182,12 @@ class LeaderRides extends NativeComponent
 
     public function showRides(): void
     {
+        if (isset($this->sharing['generation'])) {
+            $this->stopSharing();
+            if (isset($this->sharing['stop'])) {
+                return;
+            }
+        }
         $this->clearRide();
         if ($this->save()) {
             $this->refresh();
@@ -269,6 +276,7 @@ class LeaderRides extends NativeComponent
         $this->cancel();
         $this->code = null;
         if ($action === 'end') {
+            $this->clearSharing();
             $this->showRides();
             $this->message = 'Ride ended.';
         } else {
@@ -281,7 +289,7 @@ class LeaderRides extends NativeComponent
     {
         $snapshot = $this->usableSnapshot();
         $age = $snapshot === null ? 0 : max(0, $this->elapsed() - $this->syncedAt);
-        $roster = $snapshot?->rosterAt($snapshot->serverTime + $age) ?? [];
+        $roster = $snapshot?->rosterAt($snapshot->serverTime + $age, $this->hideOwnLocation()) ?? [];
 
         return view('native.leader-rides', [
             'configured' => $this->origin !== null, 'storageReady' => $this->storageReady,
@@ -291,9 +299,15 @@ class LeaderRides extends NativeComponent
             'inviteActive' => $this->inviteActive,
             'syncAge' => intdiv($age, 1000),
             'roster' => $roster,
+            ...$this->sharingControls(),
+            ...$this->placeControls(),
             'mapPoints' => $snapshot?->mapPoints($roster) ?? [],
             'canManage' => $snapshot?->status === 'lobby' || $this->showManagement,
             'pendingAction' => $this->pendingAction,
+            'stops' => $this->stops,
+            'results' => $this->results,
+            'preview' => $this->preview,
+            'plannerMessage' => $this->plannerMessage,
         ]);
     }
 
@@ -324,7 +338,12 @@ class LeaderRides extends NativeComponent
             return;
         }
         $this->snapshot = $snapshot;
+        $this->stops = $snapshot->stops;
+        if ($snapshot->status === 'active') {
+            $this->resetPlace();
+        }
         $this->syncedAt = $sentAt;
+        $this->syncSharing();
         $this->inviteActive = $response->json('invite_active') === true;
         if (! $this->inviteActive) {
             $this->code = null;
@@ -335,6 +354,7 @@ class LeaderRides extends NativeComponent
     {
         $this->clearRide();
         $this->ride = $id;
+        $this->restoreSharing($id);
         $this->code = $code;
         if ($this->save()) {
             $this->refresh();
@@ -375,6 +395,10 @@ class LeaderRides extends NativeComponent
             $this->clearRide();
             $this->save();
             $this->message = 'This ride is unavailable. Refresh your rides to continue.';
+        } elseif ($response->json('code') === 'pin_changed') {
+            $this->message = 'The pin changed. Check its new position before trying again.';
+        } elseif ($response->json('code') === 'itinerary_changed') {
+            $this->message = 'The itinerary changed. Check the latest stops before trying again.';
         } elseif ($response->status() === 429) {
             $retry = trim($response->header('Retry-After'));
             $seconds = ctype_digit($retry) ? (int) $retry : (strtotime($retry) ?: time() + 5) - time();
@@ -388,8 +412,34 @@ class LeaderRides extends NativeComponent
         return null;
     }
 
+    public function promotePin(string $id): void
+    {
+        $snapshot = $this->usableSnapshot();
+        $pin = $snapshot?->pin($id);
+        if ($snapshot?->status !== 'active' || ! isset($pin['revision'])) {
+            return;
+        }
+        $this->submitItineraryChange($snapshot, fn (RideApi $api, int $revision) => $api->promotePin(
+            $snapshot->id, $this->token, $pin, $revision
+        ));
+    }
+
+    private function isLeader(): bool
+    {
+        return true;
+    }
+
+    private function rideToken(): string
+    {
+        return $this->token;
+    }
+
     private function clearRide(): void
     {
+        $this->resetPlace();
+        $this->clearPlaces();
+        $this->stops = [];
+        $this->clearSharing();
         $this->ride = $this->snapshot = $this->code = null;
         $this->inviteActive = false;
         $this->showManagement = false;

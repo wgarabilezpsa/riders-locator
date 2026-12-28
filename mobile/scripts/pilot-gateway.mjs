@@ -1,6 +1,7 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
+import { join } from 'node:path';
 
 const bind = '127.0.0.1';
 const port = Number(process.env.RIDERS_PILOT_GATE_PORT ?? 8121);
@@ -9,18 +10,53 @@ const keysFile = process.argv[2];
 const id = '[0-7][0-9A-HJKMNP-TV-Z]{25}';
 const routes = new Map([
     ['GET', new RegExp('^/api/v1/rides(?:/' + id + '/snapshot)?$', 'i')],
-    ['POST', new RegExp('^/api/v1/(?:leader/(?:login|logout)|ride-invites/redeem|rides(?:/' + id + '/(?:start|end))?)$', 'i')],
-    ['PUT', new RegExp('^/api/v1/rides/' + id + '/(?:invite|sweep)$', 'i')],
-    ['DELETE', new RegExp('^/api/v1/rides/' + id + '/(?:invite|membership|members/' + id + ')$', 'i')],
+    ['POST', new RegExp('^/api/v1/(?:leader/(?:login|logout)|ride-invites/redeem|rides(?:/' + id + '/(?:start|end|sharing|location-beacon))?)$', 'i')],
+    ['PUT', new RegExp('^/api/v1/rides/' + id + '/(?:invite|sweep|itinerary|checkpoint|pin)$', 'i')],
+    ['DELETE', new RegExp('^/api/v1/rides/' + id + '/(?:invite|membership|pin|members/' + id + '(?:/pin)?|sharing\\?generation=' + id + ')$', 'i')],
 ]);
 
-function deviceHashes() {
-    const values = JSON.parse(readFileSync(keysFile, 'utf8'));
-    if (!Array.isArray(values) || values.length < 1 || values.length > 20
-        || !values.every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))) {
-        throw new Error('The pilot key file must contain 1–20 SHA-256 hashes.');
+const digest = /^[a-f0-9]{64}$/;
+const { secret, hashes } = JSON.parse(readFileSync(keysFile, 'utf8'));
+if (!digest.test(secret) || !Array.isArray(hashes) || !hashes.length || !hashes.every(value => digest.test(value))) {
+    throw new Error('Invalid pilot enrollment registry.');
+}
+const claims = keysFile + '.claims';
+mkdirSync(claims, { recursive: true, mode: 0o700 });
+const devices = new Set();
+for (const name of readdirSync(claims)) {
+    if (!hashes.includes(name)) continue;
+    const tokenHash = readFileSync(join(claims, name), 'utf8');
+    if (!digest.test(tokenHash)) throw new Error('Invalid device enrollment record.');
+    devices.add(tokenHash);
+}
+
+function enroll(incoming, outgoing, tokenHash) {
+    if (!withinRateLimit('enrollment', 30)) {
+        return deny(outgoing, 429, 'pilot_rate_limited');
     }
-    return values.map(value => Buffer.from(value, 'hex'));
+    const code = incoming.headers['x-riders-enrollment-code'];
+    if (!tokenHash || typeof code !== 'string' || !/^[0-9]{12}$/.test(code)) {
+        return deny(outgoing, 403, 'pilot_access_denied');
+    }
+    const hash = createHmac('sha256', secret).update(code).digest();
+    if (!hashes.some(candidate => timingSafeEqual(Buffer.from(candidate, 'hex'), hash))) {
+        return deny(outgoing, 403, 'pilot_access_denied');
+    }
+    if (devices.has(tokenHash)) return deny(outgoing, 409, 'device_already_enrolled');
+    try {
+        // Exclusive creation makes the first successful claim durable across gateway restarts.
+        writeFileSync(join(claims, hash.toString('hex')), tokenHash, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+        if (error.code === 'EEXIST') return deny(outgoing, 409, 'pilot_key_used');
+        return deny(outgoing, 503, 'pilot_storage_unavailable');
+    }
+    devices.add(tokenHash);
+    confirmAccess(outgoing);
+}
+
+function confirmAccess(outgoing) {
+    outgoing.writeHead(204, { 'x-riders-pilot-access': 'ok', 'cache-control': 'no-store' });
+    outgoing.end();
 }
 
 function deny(response, status, code) {
@@ -32,17 +68,12 @@ function deny(response, status, code) {
     response.end(JSON.stringify({ code }));
 }
 
-function authorizedKey(incoming) {
+function deviceTokenHash(incoming) {
     const key = incoming.headers['x-riders-pilot-key'];
-    if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) {
+    if (typeof key !== 'string' || !digest.test(key)) {
         return null;
     }
-    const hash = createHash('sha256').update(key, 'ascii').digest();
-    try {
-        return deviceHashes().some(candidate => timingSafeEqual(candidate, hash)) ? hash.toString('hex') : null;
-    } catch {
-        return null;
-    }
+    return createHash('sha256').update(key, 'ascii').digest('hex');
 }
 
 const requests = new Map();
@@ -109,11 +140,13 @@ function forwardBody(incoming, outgoing, body) {
 if (!Number.isInteger(port) || !Number.isInteger(backend) || port < 1 || backend < 1 || port > 65535 || backend > 65535 || port === backend) {
     throw new Error('Choose separate valid loopback ports for the gateway and the ride API.');
 }
-deviceHashes();
-
 const gateway = createServer({ requestTimeout: 12_000, headersTimeout: 8000, maxHeaderSize: 8192 }, (incoming, outgoing) => {
-    const key = authorizedKey(incoming);
-    if (key === null) {
+    const key = deviceTokenHash(incoming);
+    if (incoming.method === 'POST' && incoming.url === '/api/v1/pilot-access') {
+        incoming.resume();
+        return enroll(incoming, outgoing, key);
+    }
+    if (!devices.has(key)) {
         deny(outgoing, 403, 'pilot_access_denied');
         return;
     }
@@ -123,9 +156,7 @@ const gateway = createServer({ requestTimeout: 12_000, headersTimeout: 8000, max
         return;
     }
     if (incoming.method === 'GET' && incoming.url === '/api/v1/pilot-access') {
-        outgoing.writeHead(204, { 'x-riders-pilot-access': 'ok', 'cache-control': 'no-store' });
-        outgoing.end();
-        return;
+        return confirmAccess(outgoing);
     }
     if (!routes.get(incoming.method)?.test(incoming.url)) {
         deny(outgoing, 404, 'pilot_route_not_found');

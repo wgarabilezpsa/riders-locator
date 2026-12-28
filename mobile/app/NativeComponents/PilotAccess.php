@@ -16,9 +16,12 @@ class PilotAccess extends NativeComponent
 
     private string $message = '';
 
+    private array $record = [];
+
     public function mount(): void
     {
-        $this->address = app(RideDevice::class)->read('pilot')['origin'] ?? '';
+        $this->record = app(RideDevice::class)->read('pilot') ?? [];
+        $this->address = $this->record['pending']['origin'] ?? $this->record['origin'] ?? '';
     }
 
     public function connect(): void
@@ -28,38 +31,82 @@ class PilotAccess extends NativeComponent
         }
         $api = app(RideApi::class);
         $origin = $api->normalizeOrigin($this->address);
-        $key = trim($this->deviceKey);
+        $code = trim($this->deviceKey);
         $this->deviceKey = '';
-        if ($origin === null || ! preg_match('/\A[a-f0-9]{64}\z/', $key)) {
-            $this->message = 'Enter the pilot HTTPS address and the device key provided for this tablet.';
+        if ($origin === null) {
+            $this->message = 'Enter the full HTTPS address for your ride group.';
+
+            return;
+        }
+
+        $device = app(RideDevice::class);
+        $pending = $this->record['pending'] ?? [];
+        $key = $pending['key'] ?? $this->record['key'] ?? null;
+        if ($code !== '') {
+            if (! preg_match('/\A[0-9]{12}\z/', $code)) {
+                $this->message = 'Enter all 12 digits of your device key.';
+
+                return;
+            }
+            if (($pending['origin'] ?? null) !== $origin || ! isset($pending['key'])) {
+                $key = bin2hex(random_bytes(32));
+                $record = $this->record;
+                $record['pending'] = ['origin' => $origin, 'key' => $key];
+                if (! $device->write($record, 'pilot')) {
+                    $this->message = 'Unlock your device and try again.';
+
+                    return;
+                }
+                $this->record = $record;
+            }
+        } elseif ($key === null) {
+            $this->message = 'Enter your 12-digit device key.';
 
             return;
         }
 
         try {
-            $verified = $api->verifyPilotAccess($origin, $key);
+            $response = $api->pilotAccess($origin, $key, $code === '' ? null : $code);
         } catch (ConnectionException) {
-            $this->message = 'Could not connect to the pilot address.';
+            $this->message = 'Connection interrupted. Tap Connect again to check this device.';
 
             return;
         }
-        if (! $verified) {
-            $this->message = 'The pilot gateway did not accept this device key.';
+        if (! $response->noContent() || $response->header('X-Riders-Pilot-Access') !== 'ok') {
+            $this->message = match ($response->status()) {
+                409 => 'This device key has already been used. Ask for a new key.',
+                403 => $code === '' ? 'Enter a new device key to connect.' : 'Check your device key and try again.',
+                429 => 'Too many attempts. Wait a minute and try again.',
+                default => 'Could not connect. Check the address and try again.',
+            };
+            if ($response->status() === 409 && $response->json('code') === 'device_already_enrolled') {
+                $this->message = 'This device is already enrolled. Leave the key blank and tap Connect.';
+
+                return;
+            }
+            if (in_array($response->status(), [403, 409], true)) {
+                unset($this->record['pending']);
+                $device->write($this->record, 'pilot');
+            }
 
             return;
         }
-        if (! app(RideDevice::class)->write(['origin' => $origin, 'key' => $key], 'pilot')) {
-            $this->message = 'Could not save the device key in secure storage.';
+        $record = ['origin' => $origin, 'key' => $key];
+        if (! $device->write($record, 'pilot')) {
+            $this->message = 'Could not save the connection. Tap Connect again.';
 
             return;
         }
 
+        $this->record = $record;
         $this->back();
     }
 
     public function useUsb(): void
     {
-        if (config('rides.pilot_enrollment') && app(RideDevice::class)->write([], 'pilot')) {
+        $record = $this->record;
+        unset($record['origin']);
+        if (config('rides.pilot_enrollment') && app(RideDevice::class)->write($record, 'pilot')) {
             $this->back();
 
             return;
@@ -71,6 +118,7 @@ class PilotAccess extends NativeComponent
     {
         return view('native.pilot-access', [
             'enabled' => (bool) config('rides.pilot_enrollment'),
+            'enrolled' => isset($this->record['key']) || isset($this->record['pending']),
             'message' => $this->message,
         ]);
     }

@@ -95,7 +95,7 @@ class FerrostarGuidanceActivity : GuidanceActivity() {
     override fun configured(): Boolean = isDebugBuild() && endpoint != null
 
     override fun initialMessage(): String =
-        "Test guidance sends your location and destination to ${endpoint?.host} when you request a route."
+        "Route requests send your location and destination to ${endpoint?.host}."
 
     override fun requestRoute() {
         lifecycleScope.launch {
@@ -112,14 +112,14 @@ class FerrostarGuidanceActivity : GuidanceActivity() {
                     core.getRoutes(fix, listOf(waypoint)).firstOrNull { it.geometry.size >= 2 }
                 }
                 if (preview == null) {
-                    routeUnavailable("No route was found for this riding mode. You can retry or go back to the test.")
+                    routeUnavailable("No route was found for this riding mode. Check the destination and retry.")
                     return@launch
                 }
 
+                if (switching && stage == Stage.GUIDING) core.stopNavigation()
                 origin = fix
                 route = preview
-                stage = Stage.PREVIEW
-                message = "Route preview · %.1f km".format(preview.distance / 1000)
+                routeReady("Route preview · %.1f km".format(preview.distance / 1000))
             } catch (_: TimeoutCancellationException) {
                 routeUnavailable("A fresh GPS fix is unavailable. Check device location and retry.")
             } catch (cancelled: CancellationException) {
@@ -136,7 +136,7 @@ class FerrostarGuidanceActivity : GuidanceActivity() {
                 routeUnavailable("Could not reach the routing service. Check your connection and retry.")
             } catch (failure: Exception) {
                 Log.w("RidersGuidance", "Route preview failed: ${failure.javaClass.simpleName}")
-                routeUnavailable("Could not prepare the route. You can retry or go back to the test.")
+                routeUnavailable("Could not prepare the route. Check the destination and retry.")
             }
         }
     }
@@ -144,16 +144,22 @@ class FerrostarGuidanceActivity : GuidanceActivity() {
     override fun startGuidance() {
         val preview = route ?: return
         try {
-            speech.start()
+            if (!speechStarted) {
+                speech.start()
+                speechStarted = true
+            }
             core.startNavigation(preview)
             stage = Stage.GUIDING
             message = "Guidance active"
         } catch (_: Exception) {
             core.stopNavigation()
             speech.shutdown()
+            speechStarted = false
             routeUnavailable("Guidance could not start. Check device location and retry.")
         }
     }
+
+    private var speechStarted = false
 
     @Composable
     override fun MapContent() {

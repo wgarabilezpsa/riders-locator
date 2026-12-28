@@ -22,21 +22,30 @@ internal class LocationTransport(private val context: Context) {
             context.assets.open("riders-local-https.pem").use { setCertificateEntry("riders-local", certificates.generateCertificate(it)) }
         }
         val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
-        SSLContext.getInstance("TLS").apply { init(null, managers.trustManagers, null) }.socketFactory
+        val trust = managers.trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().single()
+        SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory to trust
     }
 
-    fun send(uri: URI, token: String, method: String, body: String? = null): Int? {
+    fun configureLoopback(builder: okhttp3.OkHttpClient.Builder) {
+        if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            val (factory, trust) = loopbackTrust
+            builder.sslSocketFactory(factory, trust)
+        }
+    }
+
+    fun send(uri: URI, token: String, method: String, body: String? = null, pilotKey: String? = null): Int? {
         return try {
             val connection = uri.toURL().openConnection() as HttpsURLConnection
             current.set(connection)
             if (uri.host == "127.0.0.1" && context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-                connection.sslSocketFactory = loopbackTrust
+                connection.sslSocketFactory = loopbackTrust.first
             }
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 2_000
-            connection.readTimeout = 2_000
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 8_000
             connection.setRequestProperty("Authorization", "Bearer $token")
+            if (pilotKey != null) connection.setRequestProperty("X-Riders-Pilot-Key", pilotKey)
             connection.setRequestProperty("Accept", "application/json")
             if (body != null) {
                 connection.doOutput = true

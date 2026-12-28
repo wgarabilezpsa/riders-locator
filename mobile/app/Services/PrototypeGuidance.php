@@ -21,7 +21,31 @@ class PrototypeGuidance
         ]);
     }
 
-    private function call(string $function, array $parameters = []): bool
+    public function openRide(RideSnapshot $snapshot, array $destination, int $remainingMs, string $origin, #[\SensitiveParameter] string $token): bool
+    {
+        $api = app(RideApi::class);
+
+        return $this->call('OpenGuidance', [
+            'label' => $destination['label'],
+            'latitude' => (float) $destination['latitude'],
+            'longitude' => (float) $destination['longitude'],
+            'remainingMs' => $remainingMs,
+            'mode' => $snapshot->mode,
+            'rideId' => $snapshot->id,
+            'origin' => $origin,
+            'token' => $token,
+            'pilotKey' => $api->pilotKey($origin),
+            'checkpointRevision' => $snapshot->checkpoint['revision'] ?? 0,
+            'generation' => $snapshot->generation,
+        ]);
+    }
+
+    public function watching(string $ride): bool
+    {
+        return $this->call('GuidanceWatching', ['rideId' => $ride]);
+    }
+
+    private function call(string $function, #[\SensitiveParameter] array $parameters = []): bool
     {
         if (! function_exists('nativephp_call') || ! System::isAndroid()) {
             return false;

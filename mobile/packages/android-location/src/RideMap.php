@@ -11,5 +11,7 @@ class RideMap extends Element
     public function applyAttributes(array $attrs): void
     {
         $this->setProp('points', json_encode($attrs['points'] ?? [], JSON_INVALID_UTF8_SUBSTITUTE));
+        $this->setProp('focus', $attrs['focus'] ?? '');
+        $this->setProp('focusVersion', (string) ($attrs['focus-version'] ?? $attrs['focusVersion'] ?? 0));
     }
 }

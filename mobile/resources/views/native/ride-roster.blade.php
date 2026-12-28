@@ -13,6 +13,9 @@
                         <native:text class="text-sm text-theme-on-surface-variant">{{ $rider['position']['approximate'] ? 'Approximate · ' : '' }}{{ $rider['position']['latitude'] }}, {{ $rider['position']['longitude'] }}</native:text>
                     @endif
                 </native:column>
+                @if ($rider['position'] !== null)
+                    <native:button label="Locate" ref="locate-{{ $rider['id'] }}" variant="text" @press="focusRider('{{ $rider['id'] }}')" />
+                @endif
             </native:row>
             @if ($canManage && $rider['role'] !== 'leader')
                 <native:row class="w-full flex-wrap items-center gap-2">

@@ -34,6 +34,7 @@ internal class LocationSession(
     val revokeToken: String,
     val durationMs: Long,
     private val serverTimeMs: Long,
+    val pilotKey: String?,
 ) {
     private val startedAtNanos = SystemClock.elapsedRealtimeNanos()
     val deadlineMillis = TimeUnit.NANOSECONDS.toMillis(startedAtNanos) + durationMs
@@ -148,9 +149,9 @@ class LocationSharingService : Service(), LocationListener {
                     .put("longitude", fix.longitude)
                     .put("accuracy", fix.accuracy)
                     .put("timestamp", captureTime)
-                val status = transport.send(current.upload, current.uploadToken, "POST", payload.toString())
+                val status = transport.send(current.upload, current.uploadToken, "POST", payload.toString(), current.pilotKey)
                 if (status in TERMINAL) main.post {
-                    if (session?.generation == current.generation) finish(revoke = false)
+                    if (session?.generation == current.generation) finish(revoke = true)
                 }
             } finally {
                 uploading.set(false)
@@ -181,7 +182,7 @@ class LocationSharingService : Service(), LocationListener {
 
         // This is queued behind any existing POST. No location is retained or retried.
         worker.execute {
-            val status = transport.send(finished.revoke, finished.revokeToken, "DELETE")
+            val status = transport.send(finished.revoke, finished.revokeToken, "DELETE", pilotKey = finished.pilotKey)
             main.post {
                 val state = if (status == 204 || status in TERMINAL) "stopped" else "stop_unconfirmed"
                 mark(finished.generation, state)
@@ -212,7 +213,7 @@ class LocationSharingService : Service(), LocationListener {
 
     private fun notification(generation: String): Notification {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Test location sharing", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL, "Location sharing", NotificationManager.IMPORTANCE_LOW),
         )
         val stop = PendingIntent.getService(this, 4730, Intent(this, LocationSharingService::class.java).apply {
             action = STOP
@@ -222,7 +223,7 @@ class LocationSharingService : Service(), LocationListener {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentTitle("Riders’ Locator is sharing")
-            .setContentText("Test location sharing is on")
+            .setContentText("Your location is visible to the ride group")
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Stop sharing", stop).build())
             .build()
@@ -270,5 +271,13 @@ class LocationSharingService : Service(), LocationListener {
         internal fun state(generation: String?): String = status?.takeIf { it.generation == generation }?.phase ?: "idle"
 
         internal fun canStop(generation: String): Boolean = state(generation) in setOf("starting", "active")
+
+        internal fun stop(context: Context, generation: String) {
+            if (!canStop(generation)) return
+            context.startService(Intent(context, LocationSharingService::class.java).apply {
+                action = STOP
+                putExtra(GENERATION, generation)
+            })
+        }
     }
 }

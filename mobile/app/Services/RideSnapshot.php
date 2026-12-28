@@ -13,8 +13,13 @@ final readonly class RideSnapshot
         public int $expiresAt,
         public int $serverTime,
         public ?array $checkpoint,
+        public array $stops,
+        public ?int $currentStop,
+        public string $mode,
+        public ?string $viewerId,
+        public ?string $generation,
         private array $members,
-        private array $pins,
+        public array $pins,
     ) {}
 
     public static function fromResponse(mixed $data, string $rideId): ?self
@@ -45,16 +50,76 @@ final readonly class RideSnapshot
         }
 
         $pins = $data['pins'] ?? [];
-        $pins = is_array($pins) ? array_slice($pins, 0, 20) : [];
+        if (! is_array($pins) || ! array_is_list($pins) || count($pins) > 20) {
+            return null;
+        }
+        foreach ($pins as $pin) {
+            if (! self::hasCoordinates($pin) || ! is_string($pin['id'] ?? null) || ! Str::isUlid($pin['id'])
+                || ! is_string($pin['label'] ?? null) || ! is_string($pin['author'] ?? '')
+                || (isset($pin['member_id']) && (! is_string($pin['member_id']) || ! Str::isUlid($pin['member_id'])))
+                || (isset($pin['revision']) && (! is_int($pin['revision']) || $pin['revision'] < 1))) {
+                return null;
+            }
+        }
 
-        return new self($ride['id'], $ride['title'], $ride['status'], $ride['expires_at'], $serverTime, $checkpoint, $members, $pins);
+        $viewer = $data['viewer']['member_id'] ?? null;
+        $generation = $data['viewer']['generation'] ?? null;
+        if (($viewer !== null && (! is_string($viewer) || ! Str::isUlid($viewer)))
+            || ($generation !== null && (! is_string($generation) || ! Str::isUlid($generation)))) {
+            return null;
+        }
+
+        $stops = $data['stops'] ?? ($checkpoint === null ? [] : [$checkpoint]);
+        $current = array_key_exists('current_stop', $data) ? $data['current_stop'] : 0;
+        $mode = $ride['mode'] ?? 'motor_scooter';
+        if (! in_array($mode, ['motor_scooter', 'motorcycle'], true)
+            || ! is_array($stops) || ! array_is_list($stops) || count($stops) > 20
+            || ($current !== null && (! is_int($current) || $current < 0 || ($stops !== [] && ! isset($stops[$current]))))) {
+            return null;
+        }
+        foreach ($stops as $stop) {
+            if (! self::hasCoordinates($stop) || ! is_string($stop['label'] ?? null)
+                || (isset($stop['address']) && ! is_string($stop['address']))) {
+                return null;
+            }
+        }
+
+        return new self($ride['id'], $ride['title'], $ride['status'], $ride['expires_at'], $serverTime, $checkpoint, $stops, $current, $mode, $viewer, $generation, $members, $pins);
+    }
+
+    public function pin(string $id): ?array
+    {
+        foreach ($this->pins as $pin) {
+            if ($pin['id'] === $id) {
+                return $pin;
+            }
+        }
+
+        return null;
+    }
+
+    public function ownPin(): ?array
+    {
+        foreach ($this->pins as $pin) {
+            if ($this->viewerId !== null && ($pin['member_id'] ?? null) === $this->viewerId) {
+                return $pin;
+            }
+        }
+
+        return null;
     }
 
     public function mapPoints(array $roster): array
     {
         $points = [];
-        if ($this->checkpoint !== null) {
+        if ($this->currentStop === null && $this->checkpoint !== null) {
             $points[] = $this->mapPoint('checkpoint', 'checkpoint', $this->checkpoint['label'], 'Official regroup point', $this->checkpoint);
+        }
+        foreach ($this->stops as $index => $stop) {
+            $number = $index + 1;
+            $current = $index === $this->currentStop;
+            $points[] = $this->mapPoint('stop-'.$number, $current ? 'checkpoint' : 'stop-'.$number, $stop['label'],
+                $current ? 'Official regroup point' : 'Stop '.$number, $stop);
         }
         foreach ($roster as $rider) {
             $position = $rider['position'];
@@ -65,9 +130,7 @@ final readonly class RideSnapshot
             }
         }
         foreach ($this->pins as $pin) {
-            if (self::hasCoordinates($pin) && is_string($pin['id'] ?? null) && is_string($pin['label'] ?? null)) {
-                $points[] = $this->mapPoint('pin-'.$pin['id'], 'pin', $pin['label'], 'Member pin', $pin);
-            }
+            $points[] = $this->mapPoint('pin-'.$pin['id'], 'pin', $pin['label'], $pin['author'] ?? 'Member pin', $pin);
         }
 
         return $points;
@@ -85,18 +148,19 @@ final readonly class RideSnapshot
         ];
     }
 
-    public function rosterAt(int $serverTime): array
+    public function rosterAt(int $serverTime, bool $hideOwnLocation = false): array
     {
         $roster = [];
         foreach ($this->members as $member) {
             $fix = $member['location'] ?? null;
-            $position = $this->status === 'active' && $member['sharing'] ? $this->positionAt($fix, $serverTime) : null;
+            $sharing = $member['sharing'] && ! ($hideOwnLocation && $member['id'] === $this->viewerId);
+            $position = $this->status === 'active' && $sharing ? $this->positionAt($fix, $serverTime) : null;
 
             $roster[] = [
                 'id' => $member['id'],
                 'name' => $member['display_name'],
                 'role' => $member['role'],
-                'status' => $position['status'] ?? ($member['sharing'] ? 'Location unavailable' : 'Sharing off'),
+                'status' => $position['status'] ?? ($sharing ? 'Location unavailable' : 'Sharing off'),
                 'position' => $position,
             ];
         }
@@ -128,7 +192,7 @@ final readonly class RideSnapshot
         ];
     }
 
-    private static function hasCoordinates(mixed $point): bool
+    public static function hasCoordinates(mixed $point): bool
     {
         return is_array($point) && is_numeric($point['latitude'] ?? null) && is_numeric($point['longitude'] ?? null)
             && abs((float) $point['latitude']) <= 90 && abs((float) $point['longitude']) <= 180;

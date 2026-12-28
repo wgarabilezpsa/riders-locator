@@ -26,11 +26,18 @@ Route::prefix('v1')->middleware([PrivateRideApi::class, 'throttle:private-rides'
     Route::post('rides', [PrivateRideController::class, 'store'])->name('store');
     Route::prefix('rides/{ride}')->where(['ride' => '[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}'])->group(function (): void {
         Route::get('snapshot', [PrivateRideController::class, 'snapshot'])->name('snapshot');
+        Route::post('sharing', [PrivateRideController::class, 'startSharing'])->name('sharing.start');
+        Route::delete('sharing', [PrivateRideController::class, 'stopSharing'])->name('sharing.stop');
         Route::delete('membership', [PrivateRideController::class, 'leave'])->name('leave');
         Route::put('invite', [PrivateRideController::class, 'replaceInvite'])->name('invite.replace');
         Route::delete('invite', [PrivateRideController::class, 'revokeInvite'])->name('invite.revoke');
         Route::delete('members/{member}', [PrivateRideController::class, 'remove'])->whereUlid('member')->name('remove');
         Route::put('sweep', [PrivateRideController::class, 'setSweep'])->name('sweep');
+        Route::put('itinerary', [PrivateRideController::class, 'itinerary'])->name('itinerary');
+        Route::put('pin', [PrivateRideController::class, 'savePin'])->name('pin.save');
+        Route::delete('pin', [PrivateRideController::class, 'deletePin'])->name('pin.delete');
+        Route::delete('members/{member}/pin', [PrivateRideController::class, 'removePin'])->whereUlid('member')->name('pin.remove');
+        Route::put('checkpoint', [PrivateRideController::class, 'checkpoint'])->name('checkpoint');
         Route::post('start', [PrivateRideController::class, 'start'])->name('start');
         Route::post('end', [PrivateRideController::class, 'end'])->name('end');
     });

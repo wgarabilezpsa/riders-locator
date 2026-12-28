@@ -31,12 +31,14 @@ class RideApi
         return rtrim($origin, '/');
     }
 
-    public function verifyPilotAccess(string $origin, #[SensitiveParameter] string $key): bool
+    public function pilotAccess(string $origin, #[SensitiveParameter] string $key, #[SensitiveParameter] ?string $code = null): Response
     {
         $origin = $this->normalizeOrigin($origin) ?? throw new LogicException('Pilot enrollment requires an HTTPS origin.');
-        $response = $this->client($origin)->withHeader('X-Riders-Pilot-Key', $key)->get('pilot-access');
+        $request = $this->client($origin)->withHeader('X-Riders-Pilot-Key', $key);
 
-        return $response->noContent() && $response->header('X-Riders-Pilot-Access') === 'ok';
+        return $code === null
+            ? $request->get('pilot-access')
+            : $request->withHeader('X-Riders-Enrollment-Code', $code)->post('pilot-access');
     }
 
     public function join(#[SensitiveParameter] array $attempt): Response
@@ -50,6 +52,23 @@ class RideApi
     public function snapshot(string $ride, #[SensitiveParameter] string $token): Response
     {
         return $this->request()->withToken($token)->get("rides/{$ride}/snapshot");
+    }
+
+    public function startSharing(string $ride, #[SensitiveParameter] string $token, #[SensitiveParameter] string $key): Response
+    {
+        return $this->request()->withToken($token)->withHeader('Idempotency-Key', $key)->post("rides/{$ride}/sharing");
+    }
+
+    public function stopSharing(string $ride, #[SensitiveParameter] string $token, string $generation): Response
+    {
+        return $this->request()->withToken($token)->delete("rides/{$ride}/sharing?generation={$generation}");
+    }
+
+    public function pilotKey(string $origin): ?string
+    {
+        $pilot = $this->pilotRecord();
+
+        return ($pilot['origin'] ?? null) === $origin && is_string($pilot['key'] ?? null) ? $pilot['key'] : null;
     }
 
     public function leave(string $ride, #[SensitiveParameter] string $token): Response
@@ -77,6 +96,35 @@ class RideApi
         return $this->request()->withToken($token)->post('rides', $ride);
     }
 
+    public function savePin(string $ride, #[SensitiveParameter] string $token, array $pin): Response
+    {
+        return $this->request()->withToken($token)->put("rides/{$ride}/pin", $pin);
+    }
+
+    public function deletePin(string $ride, #[SensitiveParameter] string $token, ?string $member = null): Response
+    {
+        $path = $member === null ? 'pin' : "members/{$member}/pin";
+
+        return $this->request()->withToken($token)->delete("rides/{$ride}/{$path}");
+    }
+
+    public function promotePin(string $ride, #[SensitiveParameter] string $token, array $pin, int $revision): Response
+    {
+        return $this->request()->withToken($token)->put("rides/{$ride}/checkpoint", [
+            'pin_id' => $pin['id'], 'pin_revision' => $pin['revision'], 'revision' => $revision,
+        ]);
+    }
+
+    public function updateItinerary(string $ride, #[SensitiveParameter] string $token, array $stops, int $revision): Response
+    {
+        return $this->request()->withToken($token)->put("rides/{$ride}/itinerary", compact('stops', 'revision'));
+    }
+
+    public function selectStop(string $ride, #[SensitiveParameter] string $token, int $index, int $revision): Response
+    {
+        return $this->request()->withToken($token)->put("rides/{$ride}/checkpoint", compact('index', 'revision'));
+    }
+
     public function manage(string $ride, #[SensitiveParameter] string $token, string $action, ?string $member = null): Response
     {
         $request = $this->request()->withToken($token);
@@ -95,9 +143,9 @@ class RideApi
     {
         $origin = $this->origin() ?? throw new LogicException('Private rides require an HTTPS API origin.');
         $request = $this->client($origin);
-        $pilot = $this->pilotRecord();
-        if (($pilot['origin'] ?? null) === $origin && is_string($pilot['key'] ?? null)) {
-            $request->withHeader('X-Riders-Pilot-Key', $pilot['key']);
+        $key = $this->pilotKey($origin);
+        if ($key !== null) {
+            $request->withHeader('X-Riders-Pilot-Key', $key);
         }
 
         return $request;

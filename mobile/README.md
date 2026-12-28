@@ -1,10 +1,19 @@
 # Riders' Locator
 
-The NativePHP mobile app connects to the Laravel prototype API in `../server`. See the [project README](../README.md) for backend setup and the API contract.
+The NativePHP Android app connects to the Laravel ride API in `../server`. See the [server setup](../server/README.md#private-ride-pilot) and [private ride flow](#android-phase-2-private-rides).
 
 ## Platform scope
 
 Android is the sole platform in scope for the remaining Phase 1 checks and for Phase 2 onward. iOS development and validation are deferred.
+
+## Android milestones
+
+| Phase | Status and next check |
+| --- | --- |
+| 1. Phone prototype | The Kotlin foreground uploader passed locked-screen checks on Android 14 and 16. Collect feedback on moving uploads, audible instructions and cutoff behavior during live rides. |
+| 2. Private rides | Implemented leader and rider flows, sharing, recovery and ordered stops. Use the [room checks](#android-phase-2-private-rides) during live use. |
+| 3. Pins and guidance | Implemented fixed pins, regroup promotion and in-app directions. Verify the [guidance flow](#pins-and-guidance) during live use, including changes to the regroup point and loss of coverage. |
+| 4. Field pilot | After the signed core flows pass, run one 20-member Android room including the leader. Measure display latency and battery use against the [pilot targets](../DESIGN.md#pilot-measurement) before expanding the pilot. |
 
 ## Test on one or two USB-connected Android tablets
 
@@ -114,27 +123,58 @@ The Android 14 Galaxy Tab A9+ ran the same app code against an isolated USB-only
 
 The December 23 configured build contains the current API origin and has SHA-256 `32828007836bdb19bdd8e9590ef93d4684018063f601c222f2cf6f350b8455d4`. The configured origin returned HTTP 200 on `/up`.
 
-Android Phase 1 sign-off is pending the signed cutoff log recheck, moving field runs over staging HTTPS, and audible guidance. Google's live routing check requires a restricted SDK key.
+During live use, record moving uploads over staging HTTPS, audible guidance and the signed cutoff log recheck. Google's live routing check requires a restricted SDK key.
 
 ## Android Phase 2 private rides
 
-**Private rides** appears on the Android home screen when the build sets `RIDERS_RIDE_API_ORIGIN` to the HTTPS origin of a server with `RIDERS_RIDE_ENABLED=true`. See the server setup and leader provisioning instructions. [Private-ride API setup](../server/README.md#private-ride-pilot)
+**Private rides** is the default start screen when the build sets `RIDERS_RIDE_API_ORIGIN` to an HTTPS origin or enables `RIDERS_RIDE_PILOT_ENROLLMENT`. For direct access, set `RIDERS_RIDE_ENABLED=true` on the server. For wireless enrollment, open **Wireless setup** from **Private rides**. [Private-ride API setup](../server/README.md#private-ride-pilot)
 
-For a wireless pilot build, enable `RIDERS_RIDE_PILOT_ENROLLMENT`. Start `node scripts/pilot-gateway.mjs path-to-device-key-hashes.json` on the staging host and point Cloudflare at the gateway's loopback port 8121. The gateway expects the ride API on loopback port 8120 and a JSON array of SHA-256 hashes of the issued device keys. Each tablet enters the gateway HTTPS address and its own key in **Wireless setup**. The APK uses Android secure storage for that key.
+For a wireless pilot build, enable `RIDERS_RIDE_PILOT_ENROLLMENT`. Point Cloudflare at the gateway's loopback port 8121 and run the ride API on loopback port 8120. Generate 20 single-use keys once, then run the gateway with the same registry on every restart.
+
+```sh
+node scripts/issue-pilot-keys.mjs registry.json wireless-device-keys.json https://your-pilot-host
+node scripts/pilot-gateway.mjs registry.json
+```
+
+Keep the registry and its `registry.json.claims` directory together on the staging host. Give each rider the HTTPS address and one 12-digit key from the delivery file. **Wireless setup** exchanges the key for a credential saved in Android secure storage. To reconnect an enrolled device, enter the current address and leave the key blank.
 
 1. On the leader's device, open **Private rides**, tap **Lead a ride**, and sign in. Create a ride with a title, display name, and regroup point. Tap **Copy ride code** to send the invite to the test rider.
 2. On the second device, open **Private rides**, enter the eight-digit code and a display name, and tap **Join ride**. Verify that both devices show the roster and regroup point. Close and reopen the rider app, then open **Private rides** to resume membership.
-3. On the leader's device, start the ride, assign a sweep, and remove the test rider. The rider screen clears when the next sync confirms access loss. The original code becomes unusable. Issue a new code and verify that the rider can rejoin.
-4. End the ride on the leader's device and verify that the rider screen clears. Try reconnecting after a brief loss of signal to check recovery.
+3. Reorder two stops in the lobby, start the ride and advance the regroup point. Check the order and current marker on both tablets. Assign a sweep and verify the role on the rider screen.
+4. Decline location permission and verify that the roster and regroup point remain available. Then start sharing and lock the sender. Check for a fresh fix on the other tablet. Repeat with the leader and rider as sender.
+5. Disconnect the sender, tap **Stop sharing** and reopen the app offline. Verify that GPS stays off. Reconnect and confirm the observer clears the location. Repeat with the notification stop. For an offline observer, verify that the marker disappears five minutes after capture and the roster remains visible.
+6. Remove the rider and verify that the next sync clears the room and the old code fails. Issue a new code and rejoin. End the ride and verify that both screens clear.
 
-The mobile contract uses these fields for the first integration.
+The leader adds up to 20 stops before departure. Search by name or address, select a result, then move the map under the crosshair and tap **Add stop**. If search returns no results, enter a label and use **Choose on map**. The leader can reorder stops in the lobby. Everyone can see the itinerary and the leader can advance the regroup point during the ride.
+
+The mobile contract uses these fields for private rides.
 
 | Request | Contract |
 | --- | --- |
 | POST /api/v1/ride-invites/redeem | Accepts code and display_name plus an Idempotency-Key header. Returns ride_id and member_token. |
 | GET /api/v1/rides/{ride}/snapshot | Accepts the member bearer token. Returns server_time, ride, members, and a nullable checkpoint. The ride has id, title, status, and expires_at. Each member has id, display_name, role, sharing, and a nullable location. Times use UTC epoch milliseconds. |
 | DELETE /api/v1/rides/{ride}/membership | Accepts the member bearer token and acknowledges leaving the room. |
+| POST /api/v1/rides | Accepts an ordered stops list or a legacy single checkpoint. Each stop has a label, optional address, latitude and longitude. |
+| PUT /api/v1/rides/{ride}/itinerary | Replaces the ordered list in the lobby using the leader token and current checkpoint revision. |
+| PUT or DELETE /api/v1/rides/{ride}/pin | Saves or removes the caller's single fixed pin. Send label, latitude and longitude to save. |
+| DELETE /api/v1/rides/{ride}/members/{member}/pin | Allows the leader to remove a member's pin. |
+| PUT /api/v1/rides/{ride}/checkpoint | Send the current checkpoint revision and either a zero-based index or pin_id and pin_revision. A promoted pin has a null current_stop and leaves the ordered stops intact. |
 
-The private-ride pilot covers membership, roster, reconnect, and leader management. Private-ride GPS publishing, member pins, and guidance remain later milestones. [Private ride design](../DESIGN.md#authentication-and-http-api)
+In an active private ride, each participant can tap **Start sharing**, allow precise location and notifications, then tap **Start sharing** again after each prompt. Everyone in the ride can see the latest fix, including while the sender's screen is locked. **Stop sharing** in the app or notification removes that position. An offline stop cancels collection immediately and retries on reconnect. The last fix expires within five minutes. Leaving, removal and ride closure clear the affected positions.
 
-Run the mobile tests with `php artisan test`. The Android launcher and in-app brand use the [Riders Locator icon](public/images/riders-locator.png).
+The mobile app starts a session with `POST /api/v1/rides/{ride}/sharing` and an Idempotency-Key. Android sends fixes to `POST /api/v1/rides/{ride}/location-beacon` with the upload-only token. The app or notification stops the session with `DELETE /api/v1/rides/{ride}/sharing?generation={generation}` using the original ride credential. Run the server migrations and restart the pilot gateway before using the updated app. [Private ride design](../DESIGN.md#authentication-and-http-api)
+
+## Pins and guidance
+
+1. In an active ride, tap **Drop a pin**. Add a label and choose a point on the map or tap **Use my location**. Tap **Share pin**. A one-time location fix works independently of live sharing. Use **Edit my pin** to rename or move the pin.
+2. On another device, tap **Directions** on the pin or the regroup card. Tap **Preview route**, then **Start navigation**. The ride's selected mode controls routing. The debug build uses Ferrostar. Google guidance requires the configured key.
+3. On the leader's device, tap **Set regroup point** on the pin. Check that editing or removing the original pin leaves the official point in place. The rider in guidance can keep the current route or tap **Switch destination** to accept the new regroup point.
+4. Check that **End navigation** returns to the room and that live sharing continues. During a coverage interruption, check the destination details and retry. Record the build, mode, OS version and observed behavior with the feedback.
+
+### Build and verification
+
+The local MySQL 8.4.3 run passed all ten private-ride and concurrency tests, including the final-slot race and fixed checkpoint promotion. Separate checks raced a beacon against stop, leave, removal, closure and expiry. Each cleared the affected session and location.
+
+Run `php artisan migrate` in the server project and restart the gateway. The pin migration adds `ride_pins` and permits an official checkpoint outside the itinerary. In the mobile project, configure the staging origin or wireless enrollment, refresh the plugin with `composer reinstall riders/android-location` and build the updated Android APK. The December 23 prototype APK predates private-ride guidance.
+
+Run the mobile tests with `php artisan test` and the gateway test with `node --test tests/pilot-gateway.test.mjs`. The Android launcher and in-app brand use the [Riders Locator icon](public/images/riders-locator.png).

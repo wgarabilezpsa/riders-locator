@@ -99,7 +99,8 @@ object RideDeviceFunctions {
     private enum class Slot(val alias: String, val filename: String) {
         MEMBER("riders.private-ride.v1", "private-ride.v1"),
         LEADER("riders.private-ride.leader.v1", "private-ride-leader.v1"),
-        PILOT("riders.private-ride.pilot.v1", "private-ride-pilot.v1");
+        PILOT("riders.private-ride.pilot.v1", "private-ride-pilot.v1"),
+        SHARING("riders.private-ride.sharing.v1", "private-ride-sharing.v1");
 
         fun storage(context: Context) = AtomicFile(File(context.noBackupFilesDir, filename))
     }
@@ -108,6 +109,7 @@ object RideDeviceFunctions {
         null, "member" -> Slot.MEMBER
         "leader" -> Slot.LEADER
         "pilot" -> Slot.PILOT
+        "sharing" -> Slot.SHARING
         else -> null
     }
 

@@ -31,6 +31,28 @@ class RideDevice
         return ($this->call('CopyInvite', ['code' => $code])['success'] ?? false) === true;
     }
 
+    public function searchPlaces(string $id, string $query): ?array
+    {
+        $result = $this->call('SearchPlaces', ['id' => $id, 'query' => $query]);
+        if (($result['pending'] ?? false) === true) {
+            return null;
+        }
+
+        $places = json_decode($result['results'] ?? '[]', true);
+
+        return is_array($places) ? $places : [];
+    }
+
+    public function mapCenter(string $id): array
+    {
+        return $this->call('MapCenter', ['id' => $id]);
+    }
+
+    public function pinLocation(string $id): array
+    {
+        return $this->call('PinLocation', ['id' => $id]);
+    }
+
     public function elapsedMilliseconds(): int
     {
         $milliseconds = $this->call('ElapsedTime')['milliseconds'] ?? null;

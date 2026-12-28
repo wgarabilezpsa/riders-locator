@@ -2,6 +2,8 @@
 
 namespace App\NativeComponents;
 
+use App\Concerns\RidePlaces;
+use App\Concerns\SharesRideLocation;
 use App\Services\RideApi;
 use App\Services\RideDevice;
 use App\Services\RideSnapshot;
@@ -15,6 +17,8 @@ use SensitiveParameter;
 
 class PrivateRide extends NativeComponent
 {
+    use RidePlaces, SharesRideLocation;
+
     public string $rideCode = '';
 
     public string $displayName = '';
@@ -43,6 +47,8 @@ class PrivateRide extends NativeComponent
     {
         $origin = app(RideApi::class)->origin();
         if ($origin !== $this->origin) {
+            $this->clearSharing();
+            $this->clearPlaces();
             $this->record = [];
             $this->snapshot = null;
             $this->storageReady = $this->confirmLeaving = false;
@@ -64,6 +70,9 @@ class PrivateRide extends NativeComponent
 
         $this->message = '';
         $this->record = ($stored['origin'] ?? null) === $this->origin ? $stored : [];
+        if (isset($this->record['ride_id'])) {
+            $this->restoreSharing($this->record['ride_id']);
+        }
         $this->refresh();
     }
 
@@ -119,7 +128,8 @@ class PrivateRide extends NativeComponent
         }
 
         $tick = $this->elapsed();
-        if ($this->expireRoom($tick) || $tick < max($this->nextPollAt, $this->throttledUntil)) {
+        $this->pollPinLocation();
+        if ($this->expireRoom($tick) || $tick < max($this->nextPollAt, $this->throttledUntil) || $this->guidanceWatching()) {
             return;
         }
 
@@ -153,6 +163,9 @@ class PrivateRide extends NativeComponent
         $this->nextPollAt = $now + random_int(2200, 3200);
         $this->message = '';
         $this->expireRoom($now);
+        if ($this->snapshot !== null) {
+            $this->syncSharing();
+        }
     }
 
     public function askToLeave(): void
@@ -178,6 +191,9 @@ class PrivateRide extends NativeComponent
         }
 
         try {
+            if (isset($this->sharing['generation'])) {
+                $this->stopSharing();
+            }
             $response = app(RideApi::class)->leave($this->record['ride_id'], $this->record['member_token']);
         } catch (ConnectionException) {
             $this->message = 'Could not confirm that you left. Check your connection and retry.';
@@ -203,7 +219,7 @@ class PrivateRide extends NativeComponent
             }
         }
 
-        $roster = $this->snapshot?->rosterAt($this->snapshot->serverTime + $age) ?? [];
+        $roster = $this->snapshot?->rosterAt($this->snapshot->serverTime + $age, $this->hideOwnLocation()) ?? [];
 
         return view('native.private-ride', [
             'configured' => $this->origin !== null,
@@ -214,6 +230,8 @@ class PrivateRide extends NativeComponent
             'syncAge' => intdiv($age, 1000),
             'roster' => $roster,
             'mapPoints' => $this->snapshot?->mapPoints($roster) ?? [],
+            ...$this->sharingControls(),
+            ...$this->placeControls(),
             'confirmLeaving' => $this->confirmLeaving,
             'message' => $this->message,
         ]);
@@ -292,8 +310,20 @@ class PrivateRide extends NativeComponent
         return true;
     }
 
+    private function isLeader(): bool
+    {
+        return false;
+    }
+
+    private function rideToken(): string
+    {
+        return $this->record['member_token'];
+    }
+
     private function clearRoom(string $message): void
     {
+        $this->clearPlaces();
+        $this->clearSharing();
         $this->record = [];
         $this->snapshot = null;
         $this->confirmLeaving = false;

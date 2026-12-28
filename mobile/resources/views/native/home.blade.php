@@ -1,7 +1,7 @@
 <native:scroll-view class="flex-1 safe-area bg-theme-background">
     <native:column class="w-full gap-5 p-6">
         <native:text class="text-2xl font-bold text-theme-on-surface">{{ config('app.name') }}</native:text>
-        @if (app(\App\Services\RideApi::class)->origin() !== null)
+        @if (config('rides.pilot_enrollment') || app(\App\Services\RideApi::class)->origin() !== null)
             <native:button label="Private rides" ref="private-rides" @navigate="'/private-ride'" />
         @endif
         <native:text class="text-theme-on-surface-variant">Two-phone location test</native:text>

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nativephp.mobile.ui.nativerender.NativeUINode
 import com.nativephp.plugins.native_ui.NativeUITheme
+import com.riders.location.PlaceFunctions
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.maplibre.android.MapLibre
 import org.maplibre.android.annotations.Icon
@@ -60,13 +64,14 @@ object RideMapRenderer {
         val mapHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).roundToInt().coerceIn(190, 520)
         var attempt by remember { mutableStateOf(0) }
 
-        key(dark, attempt) {
-            RideMap(points, dark, modifier.height(mapHeight.dp)) { attempt++ }
+        val picker = points.singleOrNull()?.takeIf { it.kind == "picker" || it.kind == "world" }
+        key(dark, attempt, picker?.id) {
+            RideMap(points, dark, modifier.height(mapHeight.dp), node.props.getString("focus"), node.props.getString("focusVersion")) { attempt++ }
         }
     }
 
     @Composable
-    private fun RideMap(points: List<RidePoint>, dark: Boolean, modifier: Modifier, retry: () -> Unit) {
+    private fun RideMap(points: List<RidePoint>, dark: Boolean, modifier: Modifier, focus: String, focusVersion: String, retry: () -> Unit) {
         val context = LocalContext.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         val view = remember(context, lifecycle) {
@@ -77,11 +82,27 @@ object RideMapRenderer {
         }
         var map by remember(view) { mutableStateOf<MapLibreMap?>(null) }
         var failed by remember(view) { mutableStateOf(false) }
+        var offline by remember(view) { mutableStateOf(false) }
         val markers = remember(view) { mutableMapOf<String, Marker>() }
         val icons = remember(view) { mutableMapOf<String, Icon>() }
         val density = context.resources.displayMetrics.density
         val style = if (dark) "dark" else "liberty"
         val theme = if (dark) NativeUITheme.dark else NativeUITheme.light
+
+        // MapLibre can wait indefinitely for connectivity without reporting a load failure.
+        LaunchedEffect(view, map) {
+            if (map != null) return@LaunchedEffect
+            val network = context.getSystemService(ConnectivityManager::class.java)
+            repeat(12) {
+                delay(1000)
+                val capabilities = network.getNetworkCapabilities(network.activeNetwork)
+                if (capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true) {
+                    offline = true
+                    return@LaunchedEffect
+                }
+            }
+            failed = true
+        }
 
         DisposableEffect(view, lifecycle) {
             var active = true
@@ -117,6 +138,7 @@ object RideMapRenderer {
                     ready.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/$style")) {
                         if (active) {
                             failed = false
+                            offline = false
                             map = ready
                         }
                     }
@@ -133,9 +155,45 @@ object RideMapRenderer {
         }
 
         var framed by remember(view) { mutableStateOf(false) }
+        val picker = points.singleOrNull()?.takeIf { it.kind == "picker" || it.kind == "world" }
+        DisposableEffect(map, picker) {
+            val ready = map
+            val listener = MapLibreMap.OnCameraIdleListener {
+                if (ready != null && picker != null) {
+                    ready.cameraPosition.target?.let { center ->
+                        PlaceFunctions.updateCenter(picker.id, center.latitude, center.longitude)
+                    }
+                }
+            }
+            if (picker != null) ready?.addOnCameraIdleListener(listener)
+            onDispose {
+                if (picker != null) {
+                    ready?.removeOnCameraIdleListener(listener)
+                    PlaceFunctions.clearCenter(picker.id)
+                }
+            }
+        }
+        var selected by remember(view) { mutableStateOf<String?>(null) }
+        DisposableEffect(map) {
+            val ready = map
+            ready?.setOnMarkerClickListener { marker ->
+                selected = markers.entries.firstOrNull { it.value == marker }?.key
+                false
+            }
+            onDispose { ready?.setOnMarkerClickListener(null) }
+        }
         LaunchedEffect(map, points) {
             val ready = map ?: return@LaunchedEffect
+            if (picker != null) {
+                val zoom = if (picker.kind == "world") 1.5 else 16.0
+                view.doOnLayout {
+                    ready.moveCamera(CameraUpdateFactory.newLatLngZoom(picker.position, zoom))
+                    PlaceFunctions.updateCenter(picker.id, picker.position.latitude, picker.position.longitude)
+                }
+                return@LaunchedEffect
+            }
             val ids = points.mapTo(mutableSetOf()) { it.id }
+            if (selected !in ids) selected = null
             (markers.keys - ids).forEach { id -> markers.remove(id)?.let(ready::removeMarker) }
             points.forEach { point ->
                 val icon = icons.getOrPut(point.kind) {
@@ -153,25 +211,44 @@ object RideMapRenderer {
                     if (marker.icon != icon) marker.icon = icon
                 }
             }
-            if (!framed && points.isNotEmpty()) {
+            if (points.isNotEmpty() && !framed) {
                 view.doOnLayout { fit(ready, points, (52 * density).roundToInt()) }
                 framed = true
             }
         }
 
+        LaunchedEffect(map, focusVersion) {
+            val ready = map ?: return@LaunchedEffect
+            val marker = markers[focus] ?: return@LaunchedEffect
+            selected = focus
+            ready.selectMarker(marker)
+            ready.easeCamera(CameraUpdateFactory.newLatLngZoom(marker.position, maxOf(ready.cameraPosition.zoom, 15.0)))
+        }
+
         Box(modifier.background(theme.surfaceVariant)) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-            if (failed) {
-                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Map unavailable", color = theme.onSurfaceVariant)
+            if (failed || offline) {
+                Column(
+                    Modifier.align(Alignment.Center).background(theme.surface).padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        if (offline) "Connect to Wi-Fi to load the map." else "Map unavailable",
+                        color = theme.onSurface,
+                    )
                     Button(
                         onClick = retry,
                         colors = ButtonDefaults.buttonColors(containerColor = theme.primary, contentColor = theme.onPrimary),
                     ) { Text("Retry map") }
                 }
+            } else if (map != null && picker != null) {
+                Text("✚", color = theme.primary, modifier = Modifier.align(Alignment.Center).background(theme.surface))
             } else if (map != null && points.isNotEmpty()) {
                 FilledTonalButton(
-                    onClick = { map?.let { fit(it, points, (52 * density).roundToInt()) } },
+                    onClick = {
+                        selected = null
+                        map?.let { fit(it, points, (52 * density).roundToInt()) }
+                    },
                     modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = theme.surface, contentColor = theme.onSurface),
                 ) {
@@ -215,8 +292,8 @@ object RideMapRenderer {
         val canvas = Canvas(bitmap).apply { scale(size / 40f, size / 40f) }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val shape = Path()
-        when (kind) {
-            "checkpoint" -> {
+        when {
+            kind == "checkpoint" -> {
                 shape.moveTo(8f, 5f)
                 shape.lineTo(33f, 5f)
                 shape.lineTo(28f, 15f)
@@ -226,7 +303,7 @@ object RideMapRenderer {
                 shape.lineTo(8f, 36f)
                 shape.close()
             }
-            "pin" -> {
+            kind == "pin" || kind.startsWith("stop-") -> {
                 shape.moveTo(20f, 4f)
                 shape.lineTo(36f, 20f)
                 shape.lineTo(20f, 36f)
@@ -241,7 +318,7 @@ object RideMapRenderer {
             "leader" -> 0xFF236344.toInt()
             "sweep" -> 0xFF3F527B.toInt()
             "stale" -> 0xFF5C6865.toInt()
-            else -> 0xFF257659.toInt()
+            else -> if (kind.startsWith("stop-")) 0xFF3F527B.toInt() else 0xFF257659.toInt()
         }
         canvas.drawPath(shape, paint)
         paint.color = 0xFF152820.toInt()
@@ -259,6 +336,7 @@ object RideMapRenderer {
             "sweep" -> canvas.drawText("S", 20f, 25f, paint)
             "rider" -> canvas.drawCircle(20f, 20f, 4f, paint)
             "stale" -> canvas.drawRect(15f, 19f, 25f, 21f, paint)
+            else -> if (kind.startsWith("stop-")) canvas.drawText(kind.removePrefix("stop-"), 20f, 25f, paint)
         }
         return bitmap
     }

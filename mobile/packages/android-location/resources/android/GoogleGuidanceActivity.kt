@@ -59,9 +59,8 @@ class GoogleGuidanceActivity : GuidanceActivity() {
                 return@setOnResultListener
             }
 
-            stage = Stage.PREVIEW
-            message = "Route preview"
-            map?.showRouteOverview()
+            routeReady("Route preview")
+            if (stage == Stage.PREVIEW) map?.showRouteOverview()
         }
     }
 

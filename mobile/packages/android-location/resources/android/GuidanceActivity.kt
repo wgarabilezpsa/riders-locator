@@ -28,9 +28,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 
 abstract class GuidanceActivity : FragmentActivity() {
     private lateinit var launch: GuidanceLaunch
+    private var destination by mutableStateOf<GuidanceDestination?>(null)
+    private var checkpoint by mutableStateOf<Checkpoint?>(null)
+    private var acceptedRevision = 0L
+    private var roomStatus by mutableStateOf("")
+    protected var switching by mutableStateOf(false)
+        private set
+    private var replacement: Checkpoint? = null
     private val expiryHandler = Handler(Looper.getMainLooper())
     private val expire = Runnable { finish() }
     protected var mode = "motor_scooter"
@@ -50,9 +61,10 @@ abstract class GuidanceActivity : FragmentActivity() {
 
     protected enum class Stage { ENTER, LOADING, PREVIEW, GUIDING }
 
-    protected val targetLatitude: Double get() = launch.destination.latitude
-    protected val targetLongitude: Double get() = launch.destination.longitude
-    protected val targetLabel: String get() = launch.destination.label
+    private val target get() = replacement?.destination ?: checkNotNull(destination)
+    protected val targetLatitude: Double get() = target.latitude
+    protected val targetLongitude: Double get() = target.longitude
+    protected val targetLabel: String get() = target.label
 
     final override fun onCreate(savedInstanceState: Bundle?) {
         // A restored task must reopen the current destination through the test screen.
@@ -67,7 +79,22 @@ abstract class GuidanceActivity : FragmentActivity() {
             finish()
             return
         }
-        val target = request.destination
+        destination = request.destination
+        request.room?.let { room ->
+            acceptedRevision = room.initialRevision
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    room.watch({ latest, sharing, offline ->
+                        roomStatus = when {
+                            offline -> "Offline · Last synced ${room.syncAgeSeconds()} s ago"
+                            sharing -> "GPS sharing on"
+                            else -> "GPS sharing off"
+                        }
+                        if (!offline) checkpoint = latest?.takeIf { it.revision > acceptedRevision }
+                    }, { finish() })
+                }
+            }
+        }
         mode = request.mode
         expiryHandler.postDelayed(expire, request.expiresAt - SystemClock.elapsedRealtime())
         setContent {
@@ -75,19 +102,27 @@ abstract class GuidanceActivity : FragmentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().systemBarsPadding()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(target.label, style = MaterialTheme.typography.titleLarge)
-                            Text("${target.latitude}, ${target.longitude}")
+                            val current = checkNotNull(destination)
+                            Text(current.label, style = MaterialTheme.typography.titleLarge)
+                            Text("${current.latitude}, ${current.longitude}")
                             Text(if (mode == "motorcycle") "Motorcycle" else "Motor scooter")
+                            if (roomStatus.isNotEmpty()) Text(roomStatus)
                             if (message.isNotEmpty()) Text(message)
+                            checkpoint?.let { next ->
+                                Text("New regroup point · ${next.destination.label}")
+                                Button(enabled = !switching && stage != Stage.LOADING, onClick = { switchTo(next) }) {
+                                    Text("Switch destination")
+                                }
+                            }
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) { MapContent() }
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { finish() }) {
-                                Text(if (stage == Stage.GUIDING) "End navigation" else "Back to test")
+                                Text(if (stage == Stage.GUIDING) "End navigation" else if (request.room != null) "Back to ride" else "Back to test")
                             }
                             when (stage) {
                                 Stage.ENTER -> Button(onClick = { requestPreview() }) { Text("Preview route") }
-                                Stage.PREVIEW -> Button(onClick = { startGuidance() }) { Text("Start navigation") }
+                                Stage.PREVIEW -> Button(enabled = !switching, onClick = { startGuidance() }) { Text("Start navigation") }
                                 Stage.LOADING, Stage.GUIDING -> Unit
                             }
                         }
@@ -116,6 +151,39 @@ abstract class GuidanceActivity : FragmentActivity() {
         }
     }
 
+    private fun switchTo(next: Checkpoint) {
+        if (switching || checkpoint != next || stage == Stage.LOADING) return
+        if (stage == Stage.ENTER) {
+            destination = next.destination
+            acceptedRevision = next.revision
+            checkpoint = null
+            requestPreview()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            message = "Allow precise location to switch destinations."
+            return
+        }
+        replacement = next
+        switching = true
+        message = "Finding a route to ${next.destination.label}…"
+        requestRoute()
+    }
+
+    protected fun routeReady(preview: String) {
+        val resume = switching && stage == Stage.GUIDING
+        replacement?.let { next ->
+            destination = next.destination
+            acceptedRevision = next.revision
+            if (checkpoint == next) checkpoint = null
+        }
+        replacement = null
+        switching = false
+        stage = Stage.PREVIEW
+        message = preview
+        if (resume) startGuidance()
+    }
+
     private fun preview() {
         stage = Stage.LOADING
         message = "Finding a route…"
@@ -123,7 +191,9 @@ abstract class GuidanceActivity : FragmentActivity() {
     }
 
     protected fun routeUnavailable(reason: String) {
-        stage = Stage.ENTER
+        if (!switching) stage = Stage.ENTER
+        switching = false
+        replacement = null
         message = reason
     }
 
