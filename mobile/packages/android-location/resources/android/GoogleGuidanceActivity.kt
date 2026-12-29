@@ -68,7 +68,7 @@ class GoogleGuidanceActivity : GuidanceActivity() {
         val ready = navigator ?: return
         ready.startGuidance()
         stage = Stage.GUIDING
-        message = "Guidance active"
+        message = ""
         map?.setNavigationUiEnabled(true)
         map?.getMapAsync { it.followMyLocation(GoogleMap.CameraPerspective.TILTED) }
     }

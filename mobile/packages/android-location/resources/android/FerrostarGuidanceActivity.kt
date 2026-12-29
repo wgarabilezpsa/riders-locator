@@ -2,9 +2,16 @@ package com.riders.guidance
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -12,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -150,7 +158,7 @@ class FerrostarGuidanceActivity : GuidanceActivity() {
             }
             core.startNavigation(preview)
             stage = Stage.GUIDING
-            message = "Guidance active"
+            message = ""
         } catch (_: Exception) {
             core.stopNavigation()
             speech.shutdown()
@@ -172,12 +180,7 @@ class FerrostarGuidanceActivity : GuidanceActivity() {
         )
         val mapState = rememberNavigationMapState()
         val style = remember { BaseStyle.Uri("https://tiles.openfreemap.org/styles/liberty") }
-        Column {
-            if (active) {
-                val instruction = display.visualInstruction?.primaryContent?.text
-                Text(instruction ?: if (display.isCalculatingNewRoute == true) "Finding a new route…" else "Follow the highlighted route", Modifier.padding(16.dp))
-            }
-            if (mapError) Text("Map tiles unavailable. Destination details are shown above.", Modifier.padding(16.dp))
+        Box(Modifier.fillMaxSize()) {
             NavigationMapView(
                 baseStyle = style,
                 navigationMapState = mapState,
@@ -186,11 +189,31 @@ class FerrostarGuidanceActivity : GuidanceActivity() {
                 onMapLoadFinished = {
                     mapError = false
                     if (stage == Stage.PREVIEW) preview.geometry.boundingBox()?.let { bounds ->
-                        mapState.showRouteOverview(bounds, PaddingValues(36.dp))
+                        mapState.showRouteOverview(bounds, PaddingValues(start = 36.dp, top = 184.dp, end = 36.dp, bottom = 104.dp))
                     }
                 },
                 onMapLoadFailed = { mapError = true },
             )
+            if (active || mapError) {
+                Surface(
+                    Modifier.align(Alignment.TopCenter).systemBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = if (active) 12.dp else 164.dp)
+                        .widthIn(max = 520.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 6.dp,
+                ) {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+                        if (active) {
+                            val instruction = display.visualInstruction?.primaryContent?.text
+                            val fallback = if (display.isCalculatingNewRoute == true) "Finding a new route…" else "Follow the highlighted route"
+                            Text(instruction ?: fallback, style = MaterialTheme.typography.titleLarge)
+                        }
+                        if (mapError) Text("Map tiles unavailable. Tap the destination for coordinates.")
+                    }
+                }
+            }
         }
     }
 
