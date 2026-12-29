@@ -29,6 +29,9 @@
     "hooks": {
         "post_compile": "riders:prepare-android-guidance"
     },
+    "ios": {
+        "min_version": "18.2"
+    },
     "android": {
         "min_version": 33,
         "permissions": [

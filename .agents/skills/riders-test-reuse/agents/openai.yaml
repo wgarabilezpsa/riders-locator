@@ -1,0 +1,3 @@
+interface:
+  display_name: "Riders Test Reuse"
+  short_description: "Reuse verified checks and target changed behavior"

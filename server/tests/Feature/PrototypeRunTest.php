@@ -19,7 +19,7 @@ class PrototypeRunTest extends TestCase
     {
         parent::setUp();
 
-        config(['prototype.enabled' => true]);
+        config(['prototype.enabled' => true, 'rides.enabled' => false]);
         $this->freezeSecond();
         $this->participantToken = bin2hex(random_bytes(32));
         $this->run = PrototypeRun::create([
@@ -42,6 +42,10 @@ class PrototypeRunTest extends TestCase
 
         config(['prototype.enabled' => false]);
         $this->getJson($this->url('snapshot'), $this->bearer($this->participantToken))->assertNotFound();
+
+        config(['prototype.enabled' => true, 'rides.enabled' => true]);
+        $this->getJson($this->url('snapshot'), $this->bearer($this->participantToken))
+            ->assertNotFound()->assertJsonPath('code', 'prototype_unavailable');
     }
 
     public function test_the_beacon_uses_capture_order_and_accepts_stationary_updates(): void

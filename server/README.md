@@ -1,74 +1,72 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Riders Locator API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+## Local development
+
+Run `composer setup` in this folder to install the locked dependencies and initialize a missing `.env`. Keep the existing application key when upgrading. Configure a dedicated MySQL 8.4 database, run `php artisan migrate`, then `composer dev`. The [root quick start](../README.md#run-a-private-ride-locally) covers the scheduler, enrollment and phone connection. The local test command below works before the development database exists.
 
 ## Private ride pilot
 
-Use a staging MySQL 8.4 database and serve `public/` over HTTPS. Set `RIDERS_RIDE_ENABLED=true` and `APP_DEBUG=false` on the API host. Install the locked dependencies and migrate the staging database.
+Serve the Laravel app from **server/public** using PHP 8.3+ and a dedicated MySQL 8.4 InnoDB database. Use one HTTPS origin for the app and the public Android download. The Android **Wireless setup** screen can connect directly to Laravel. The older Node gateway uses a separate registry and serves local builds only.
+
+### Configure the host
+
+1. Copy .env.example to .env on a fresh host. Supply a unique application key with `php artisan key:generate` after installing dependencies. Preserve that key across deployments so active invite hashes and encrypted retries remain usable. Keep the environment file and storage outside the web root.
+2. Set the following variables. Replace the example host with the exact public origin, including a nonstandard port if used. Set DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME and DB_PASSWORD for a dedicated database account. Use a shared database or Redis cache for request limits across workers.
+
+```dotenv
+APP_ENV=production
+APP_DEBUG=false
+APP_URL=https://rides.example.org
+DB_CONNECTION=mysql
+CACHE_STORE=database
+RIDERS_RIDE_ENABLED=true
+RIDERS_PROTOTYPE_ENABLED=false
+RIDERS_PILOT_REQUIRED=true
+```
+
+3. If a reverse proxy terminates TLS, list only its actual IP addresses in RIDERS_TRUSTED_PROXIES, separated by commas. Have it overwrite X-Forwarded-Proto and X-Forwarded-For, preserve the public Host and block direct access to the upstream. For direct TLS leave the list empty. Enable HTTPS on the proxy and reject plaintext API traffic. Limit request bodies to 16 KiB, disable request body and credential logging and bypass caches for /api/. Only public/index.php should execute PHP. Use encrypted backups with a documented retention period for location data.
+4. Install and verify the locked packages before switching traffic. Give PHP write access to storage and bootstrap/cache. Run the first key generation only for a new install.
 
 ```sh
-composer install --no-dev
+composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction
+composer audit --locked --no-dev
 php artisan migrate --force
-php artisan rides:leader leader@example.com
+php artisan config:cache
+php artisan route:cache
+php artisan view:cache
+php artisan rides:prune
 ```
 
-The leader command enables ride access on an existing account or prompts for a new account's name and password. To revoke leader access, run the same command with `--revoke`. Run the Laravel scheduler every minute to close expired rooms and clear expired join replay secrets.
+If GitHub archive downloads fail, use a clean checkout and `composer install --no-dev --prefer-source --optimize-autoloader --no-interaction`. Reload workers after deployment. Run `php artisan schedule:run` every minute from the server directory and monitor failures. The scheduler clears expired rooms, locations, credentials and encrypted replay responses. Request handlers enforce expiry independently.
 
-Configure the Android build's `RIDERS_RIDE_API_ORIGIN` with the staging HTTPS origin. Use the in-app leader screen to create a lobby and issue a code. The leader uses one of the twenty seats. A removed rider loses room access and the current code is revoked. Existing riders retain their memberships. The leader can issue a new code from the room. [Android two-device pilot](../mobile/README.md#android-phase-2-private-rides)
+### Connect phones
 
-Run the server suite with `php artisan test`. To exercise the final-slot race, run `tests/Feature/MySqlRideConcurrencyTest.php` with `DB_CONNECTION=mysql` and connection settings for a dedicated database whose name ends in `_testing`.
+- Run `php artisan rides:leader YOUR_EMAIL` and enter the requested details privately. Use `--revoke` with the email to remove leader access. Use a dedicated account with a unique password.
+- Run `php artisan rides:device` once per phone. Keep the device ID for revocation. Send the HTTPS origin and one 12-digit key privately to each tester. Issue fresh keys for this deployment. The old gateway's keys use a different registry.
+- On the Android build with RIDERS_RIDE_PILOT_ENROLLMENT enabled, open **Private rides**, choose **Wireless setup**, enter the address and key, and tap **Connect**. To check the saved device, leave the key blank. Use `php artisan rides:device --revoke=DEVICE_ID` to block further requests. Issue a new key when the device expires.
+- The defaults are 60 minutes to enroll, 168 hours of device access, 24 hours for leader sign-in and 720 minutes per ride. Set RIDERS_ENROLLMENT_MINUTES, RIDERS_DEVICE_HOURS, RIDERS_LEADER_HOURS and RIDERS_RIDE_MINUTES to positive integers to change them. The room holds 20 members including the leader.
+- Test /up over HTTPS, confirm an unenrolled request to /api/v1/rides returns 403, then check leader login, join, snapshot, sharing, stop and removal from two phones on different networks. Confirm the removed phone loses access. Follow the [Android pilot checks](../mobile/README.md#android-phase-2-private-rides).
 
-## About Laravel
+For an isolated local setup, use APP_ENV=local and RIDERS_PILOT_REQUIRED=false to support legacy direct clients. For the older phone prototype, enable RIDERS_PROTOTYPE_ENABLED and disable RIDERS_RIDE_ENABLED. Hosted environments require enrollment and disable the prototype.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+### Publish an Android release
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+Verify the signed release with Android SDK `apksigner verify --print-certs` and compare the signing certificate with the expected release certificate. Use a build that enables Wireless setup and contains no pilot credentials. Compute the lowercase SHA-256 of the approved APK. Place it at `storage/app/private/releases/<sha256>.apk` with read-only access for PHP. Set RIDERS_ANDROID_SHA256 to the same hash and refresh the config cache. The homepage shows the size and checksum. The download checks the file digest before sending it. Clear the setting and refresh the cache to withdraw the release. The public package requires separate device enrollment to access rides.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+### Test
 
-## Learning Laravel
+Run these commands from `server/`. Use `php artisan config:clear` first if you have cached Laravel configuration locally. Test tables are reset during the run.
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```powershell
+composer test
+# Or run one case
+composer test -- --filter=test_only_one_of_two_concurrent_joins_gets_the_last_slot
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+[The local runner](tests/mysql.php) finds MySQL 8.4 on PATH or beside Laragon PHP. If needed, set `$env:RIDERS_MYSQLD` to the full path of `mysqld.exe` (or export `RIDERS_MYSQLD` on Unix). Run as a regular user. Each invocation creates a temporary data directory, starts a separate loopback server on a free port and generates credentials. It checks that a test using `RefreshDatabase` refuses a decoy schema and leaves its sentinel intact before running the requested tests. The runner shuts down its own instance and deletes the temporary directory.
 
-## Contributing
+### Existing disposable test instance
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+For CI or repeated local tests, use **a disposable MySQL 8.4 instance**. Create the database `riders_testing` and a user named `riders_test` with privileges limited to that database. Supply `DB_PASSWORD` and, if needed, `DB_PORT` via the test process environment. Run `php artisan test` or `php artisan test --filter=test_only_one_of_two_concurrent_joins_gets_the_last_slot`. PHPUnit supplies the test environment, MySQL driver, loopback host, database and user defaults. Keep `DB_URL` and `DB_SOCKET` unset.
 
-## Code of Conduct
-
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
-
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
-
-## License
-
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+The [database guard](tests/TestDatabase.php) checks configuration before Laravel resets tables and verifies the selected write database, version and UTC session. A different database name, even one ending in `_testing`, is rejected. A skipped or empty suite fails. Do not use the development database or a shared account.

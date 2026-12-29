@@ -17,8 +17,6 @@ class PrivateRides
 {
     private const CAPACITY = 20;
 
-    private const LIFETIME_MS = 43_200_000;
-
     private const REPLAY_MS = 900_000;
 
     public function __construct(private readonly RideAccess $access) {}
@@ -26,9 +24,10 @@ class PrivateRides
     public function create(User $owner, array $data): array
     {
         return DB::transaction(function () use ($owner, $data): array {
+            $this->access->recheckLeader($owner);
             $id = $this->id();
             $now = $this->now();
-            $expiresAt = $now + self::LIFETIME_MS;
+            $expiresAt = $now + config('rides.lifetime_minutes') * 60_000;
             $stops = $this->normalizeStops($data['stops'] ?? [$data['checkpoint']]);
             DB::table('rides')->insert([
                 'id' => $id, 'owner_id' => $owner->id, 'title' => $data['title'], 'mode' => $data['mode'],
@@ -120,7 +119,7 @@ class PrivateRides
             }
 
             $now = $this->now();
-            $viewer = $this->viewer($request, $ride, $now);
+            $viewer = $this->viewer($request, $ride, $now, writing: false);
             $isLeader = $viewer->leader_token_id !== null;
             $members = $this->currentMembers($ride->id)->orderBy('id')->get();
             $sharing = DB::table('ride_sharing_sessions')->whereIn('member_id', $members->pluck('id'))
@@ -215,7 +214,7 @@ class PrivateRides
 
             return [
                 'generation' => $generation, 'upload_token' => $token,
-                'upload_endpoint' => route('prototype.beacon', ['run' => $id], absolute: false),
+                'upload_endpoint' => route('private-rides.beacon', ['ride' => $id], absolute: false),
                 'server_time' => $now, 'expires_at' => $expiresAt,
             ];
         }, 3);
@@ -246,6 +245,12 @@ class PrivateRides
                 ->whereIn('member_id', $this->currentMembers($id)->select('id'))
                 ->where('expires_at', '>', $now)->lockForUpdate()->first();
             if ($session === null || $ride->status !== 'active') {
+                RideAccess::fail('invalid_credential', 401);
+            }
+
+            if ($session->leader_token_id !== null && ! DB::table('personal_access_tokens')
+                ->where('id', $session->leader_token_id)->where('expires_at', '>', now())
+                ->lockForUpdate()->first()) {
                 RideAccess::fail('invalid_credential', 401);
             }
 
@@ -429,30 +434,48 @@ class PrivateRides
 
     public function prune(): void
     {
-        DB::table('rides')->whereIn('status', ['lobby', 'active'])->where('expires_at', '<=', $this->now())
+        $cutoff = $this->now();
+        $expiredMembers = DB::table('latest_locations')->select('member_id')->where('expires_at', '<=', $cutoff)
+            ->unionAll(DB::table('ride_sharing_sessions')->select('member_id')->where('expires_at', '<=', $cutoff));
+        foreach (['ride_join_replays', 'ride_sharing_replays'] as $table) {
+            $expiredMembers->unionAll(DB::table($table)->select('member_id')
+                ->whereNotNull('encrypted_token')->where('replay_until', '<=', $cutoff));
+        }
+        $affectedRides = DB::table('ride_members')->select('ride_id')->whereIn('id', $expiredMembers);
+        DB::table('rides')->whereNull('closed_at')
+            ->where(fn (Builder $query) => $query->where('expires_at', '<=', $cutoff)->orWhereIn('id', $affectedRides))
             ->chunkById(100, function ($rides): void {
                 foreach ($rides as $candidate) {
                     DB::transaction(function () use ($candidate): void {
                         $ride = DB::table('rides')->where('id', $candidate->id)->lockForUpdate()->first();
-                        $now = $this->now();
-                        if ($ride !== null && $ride->closed_at === null && $ride->expires_at <= $now) {
-                            $this->close($ride, 'expired', $now);
+                        if ($ride === null || $ride->closed_at !== null) {
+                            return;
                         }
+                        $now = $this->now();
+                        if ($ride->expires_at <= $now) {
+                            $this->close($ride, 'expired', $now);
+
+                            return;
+                        }
+
+                        $members = DB::table('ride_members')->where('ride_id', $ride->id)->select('id');
+                        foreach (['ride_join_replays', 'ride_sharing_replays'] as $table) {
+                            DB::table($table)->whereIn('member_id', $members)
+                                ->whereNotNull('encrypted_token')->where('replay_until', '<=', $now)
+                                ->update(['encrypted_token' => null]);
+                        }
+                        DB::table('latest_locations')->whereIn('member_id', $members)->where('expires_at', '<=', $now)->delete();
+                        DB::table('ride_sharing_sessions')->whereIn('member_id', $members)->where('expires_at', '<=', $now)->delete();
                     }, 3);
                 }
             });
-        DB::table('ride_join_replays')->whereNotNull('encrypted_token')->where('replay_until', '<=', $this->now())
-            ->update(['encrypted_token' => null]);
-        DB::table('ride_sharing_replays')->whereNotNull('encrypted_token')->where('replay_until', '<=', $this->now())
-            ->update(['encrypted_token' => null]);
-        DB::table('latest_locations')->where('expires_at', '<=', $this->now())->delete();
-        DB::table('ride_sharing_sessions')->where('expires_at', '<=', $this->now())->delete();
     }
 
     private function manage(User $owner, string $id, Closure $change): mixed
     {
         return DB::transaction(function () use ($owner, $id, $change): mixed {
             $ride = $this->lockedRide($id);
+            $this->access->recheckLeader($owner);
             $this->requireOwner($owner, $ride);
             $now = $this->now();
             $this->requireOpen($ride, $now);
@@ -521,7 +544,7 @@ class PrivateRides
         DB::table('ride_invites')->where('ride_id', $ride)->whereNull('revoked_at')->update(['revoked_at' => $now]);
     }
 
-    private function viewer(Request $request, stdClass $ride, int $now): stdClass
+    private function viewer(Request $request, stdClass $ride, int $now, bool $writing = true): stdClass
     {
         if (! str_contains($request->bearerToken() ?? '', '|')) {
             $member = $this->requireMember($request, $ride, $now);
@@ -531,6 +554,9 @@ class PrivateRides
         }
 
         $owner = $this->access->leader($request);
+        if ($writing) {
+            $this->access->recheckLeader($owner);
+        }
         $this->requireOwner($owner, $ride);
         $this->requireOpen($ride, $now);
         $token = $owner->currentAccessToken();

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\SecureRequests;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -16,46 +17,31 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        $middleware->trustProxies(headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO);
+        $middleware->append(SecureRequests::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request): bool => $request->is('api/*') || $request->expectsJson(),
         );
 
-        $isPrototypeRequest = static fn (Request $request): bool => $request->is(
-            'api/v1/prototype/*', 'api/v1/rides/*/location-beacon',
-        );
-        $isPrivateRideRequest = static fn (Request $request): bool => $request->routeIs('private-rides.*');
-
-        $exceptions->report(function (QueryException $exception) use ($isPrototypeRequest, $isPrivateRideRequest): ?bool {
-            if ($isPrivateRideRequest(request())) {
-                Log::error('Private ride database operation failed.', ['sql_state' => $exception->getCode()]);
-
-                return false;
-            }
-            if (! $isPrototypeRequest(request())) {
+        $exceptions->report(function (Throwable $exception): ?bool {
+            if (! request()->is('api/*')) {
                 return null;
             }
 
-            Log::error('Prototype database operation failed.', ['sql_state' => $exception->getCode()]);
+            Log::error('API request failed.', ['exception_type' => $exception::class]);
 
             return false;
         });
 
-        $exceptions->render(function (QueryException $exception, Request $request) use ($isPrototypeRequest, $isPrivateRideRequest) {
-            if ($isPrivateRideRequest($request)) {
-                return response()->json(['code' => 'ride_api_unavailable'], 503, ['Cache-Control' => 'no-store']);
-            }
-            if ($isPrototypeRequest($request)) {
-                return response()->json(['code' => 'prototype_unavailable'], 503, ['Cache-Control' => 'no-store']);
-            }
-        });
-        $exceptions->respond(function (Response $response) use ($isPrivateRideRequest): Response {
-            if ($isPrivateRideRequest(request())) {
-                $response->headers->set('Cache-Control', 'no-store');
-            }
+        $exceptions->render(function (QueryException $exception, Request $request) {
+            if ($request->is('api/*')) {
+                $code = $request->is('api/v1/prototype/*') ? 'prototype_unavailable' : 'ride_api_unavailable';
 
-            return $response;
+                return response()->json(['code' => $code], 503);
+            }
         });
+
+        $exceptions->respond(fn (Response $response) => SecureRequests::headers(request(), $response));
     })->create();

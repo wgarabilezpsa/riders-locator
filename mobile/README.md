@@ -2,9 +2,17 @@
 
 The NativePHP Android app connects to the Laravel ride API in `../server`. See the [server setup](../server/README.md#private-ride-pilot) and [private ride flow](#android-phase-2-private-rides).
 
-## Platform scope
+## Build Android
 
-Android is the sole platform in scope for the remaining Phase 1 checks and for Phase 2 onward. iOS development and validation are deferred.
+This checkout includes the Android location plugin. The [project roadmap](../PLAN.md#delivery-roadmap) tracks iOS and the signed-device gates separately. The Android milestone numbers below refer to earlier prototype builds.
+
+The NativePHP 4.9 manifest validator requires both minimum versions. The [location plugin](packages/android-location/nativephp.json) uses the same iOS minimum as the bundled UI and browser plugins for validation. Its platform list enables Android only.
+
+1. Run [local setup](../README.md#local-setup). Use PHP 8.3, JDK 17 and Android SDK 36 with `adb` on PATH. Use an Android 13 or newer device with USB debugging enabled. In `mobile/.env`, set `NATIVEPHP_APP_ID` to your test package ID and `RIDERS_RIDE_PILOT_ENROLLMENT=true` for private rides. Leave `RIDERS_RIDE_API_ORIGIN` empty for wireless setup.
+2. From `mobile/`, run `php artisan native:install android` once on a new checkout. This generates `nativephp/android`, which is excluded from Git. See the [NativePHP build environment](https://nativephp.com/docs/mobile/4/getting-started/environment-setup) for platform tools.
+3. For USB testing, start the [local private ride server](../README.md#run-a-private-ride-locally). In `mobile/`, run `node scripts/local-https.mjs` and leave it running. In a second terminal, use `adb devices` to find the serial and `adb -s SERIAL reverse tcp:8443 tcp:8443` to forward HTTPS. For staging, use the deployed HTTPS origin and skip the USB proxy and port forwarding.
+4. From the repository root, run `composer android -- SERIAL`. This refreshes the local plugin in `vendor/`, builds a debug APK and starts it on the selected device. Rebuild after changing the plugin, API settings or local certificate.
+5. [Issue a device key](../server/README.md#connect-phones). Open **Private rides → Wireless setup** and enter the key and `https://127.0.0.1:8443` for USB, or the staging origin. Repeat for each phone and follow the [room checks](#android-phase-2-private-rides).
 
 ## Android milestones
 
@@ -19,7 +27,7 @@ Android is the sole platform in scope for the remaining Phase 1 checks and for P
 
 Use the Android SDK with `adb` on your PATH, PHP, Node.js, and OpenSSL. The setup script also finds OpenSSL bundled with Git for Windows. Enable USB debugging and approve the PC on the tablet.
 
-1. In `server`, enable `RIDERS_PROTOTYPE_ENABLED=true`, run `php artisan migrate` if the test database is new, and start Laravel.
+1. For this separate prototype, first complete the Android install above. Set `RIDERS_RIDE_PILOT_ENROLLMENT=false` and clear `RIDERS_RIDE_API_ORIGIN` in `mobile/.env`. In `server/.env`, enable `RIDERS_PROTOTYPE_ENABLED=true` and disable `RIDERS_RIDE_ENABLED=false`. Run `php artisan migrate` in `server/` if the local database is new, and start Laravel.
 
    ```powershell
    php artisan serve --host=127.0.0.1 --port=8000
@@ -38,7 +46,7 @@ Use the Android SDK with `adb` on your PATH, PHP, Node.js, and OpenSSL. The setu
    ```powershell
    adb devices
    adb -s SERIAL reverse tcp:8443 tcp:8443
-   php artisan native:run android SERIAL
+   composer android -- SERIAL
    ```
 
    For a second tablet, replace `SECOND_SERIAL` with its serial, forward the same port, and install the same APK.
@@ -72,7 +80,7 @@ NativePHP packages `.env` into the APK. Rebuild and reinstall on each tablet aft
 
 Debug builds default to Ferrostar 0.59.0 with OpenFreeMap and the public Valhalla demo. This Ferrostar release supports the project's Android API 36 build toolchain. Use public test destinations and keep demo traffic to short feasibility runs. For repeated testing, set `RIDERS_PROTOTYPE_VALHALLA_URL` to your staging Valhalla HTTPS `/route` endpoint. The default profile is `motor_scooter`. Set `RIDERS_PROTOTYPE_GUIDANCE_MODE=motorcycle` to test motorcycles. [Ferrostar Android](https://stadiamaps.github.io/ferrostar/android-getting-started.html) · [Valhalla demo policy](https://valhalla.github.io/valhalla/start/introduction/)
 
-After updating this prototype, run `composer reinstall riders/android-location` before `php artisan native:run android SERIAL`. This refreshes the local plugin copy Composer installed in `vendor/`. On Windows, the plugin disables Gradle's configuration cache for this generated project to prevent stale checkout paths. Gradle still caches task outputs.
+Use `composer android -- SERIAL` after updating this prototype. On Windows, the plugin disables Gradle's configuration cache for this generated project to prevent stale checkout paths. Gradle still caches task outputs.
 
 To switch providers, set `RIDERS_PROTOTYPE_GUIDANCE_PROVIDER=google` and `RIDERS_GOOGLE_NAVIGATION_API_KEY` in your local `.env`, then rebuild. Enable the Android Navigation SDK on the key's Cloud project and restrict the key to that SDK, the Android package name, and the signing certificate. Google uses its motorized two-wheeler mode. Set the provider to `off` to hide Directions. [Google Android SDK key setup](https://developers.google.com/maps/documentation/navigation/android-sdk/get-api-key)
 
@@ -129,14 +137,7 @@ During live use, record moving uploads over staging HTTPS, audible guidance and 
 
 **Private rides** is the default start screen when the build sets `RIDERS_RIDE_API_ORIGIN` to an HTTPS origin or enables `RIDERS_RIDE_PILOT_ENROLLMENT`. For direct access, set `RIDERS_RIDE_ENABLED=true` on the server. For wireless enrollment, open **Wireless setup** from **Private rides**. [Private-ride API setup](../server/README.md#private-ride-pilot)
 
-For a wireless pilot build, enable `RIDERS_RIDE_PILOT_ENROLLMENT`. Point Cloudflare at the gateway's loopback port 8121 and run the ride API on loopback port 8120. Generate 20 single-use keys once, then run the gateway with the same registry on every restart.
-
-```sh
-node scripts/issue-pilot-keys.mjs registry.json wireless-device-keys.json https://your-pilot-host
-node scripts/pilot-gateway.mjs registry.json
-```
-
-Keep the registry and its `registry.json.claims` directory together on the staging host. Give each rider the HTTPS address and one 12-digit key from the delivery file. **Wireless setup** exchanges the key for a credential saved in Android secure storage. To reconnect an enrolled device, enter the current address and leave the key blank.
+Use the [Laravel device registry](../server/README.md#connect-phones) for enrolled builds. The legacy local Node gateway maintains a separate registry and its keys cannot enroll phones on Laravel. **Wireless setup** exchanges a single-use key for a credential saved in Android secure storage. To reconnect an enrolled device, enter the current address and leave the key blank.
 
 1. On the leader's device, open **Private rides**, tap **Lead a ride**, and sign in. Create a ride with a title, display name, and regroup point. Tap **Copy ride code** to send the invite to the test rider.
 2. On the second device, open **Private rides**, enter the eight-digit code and a display name, and tap **Join ride**. Verify that both devices show the roster and regroup point. Close and reopen the rider app, then open **Private rides** to resume membership.
@@ -162,7 +163,7 @@ The mobile contract uses these fields for private rides.
 
 In an active private ride, each participant can tap **Start sharing**, allow precise location and notifications, then tap **Start sharing** again after each prompt. Everyone in the ride can see the latest fix, including while the sender's screen is locked. **Stop sharing** in the app or notification removes that position. An offline stop cancels collection immediately and retries on reconnect. The last fix expires within five minutes. Leaving, removal and ride closure clear the affected positions.
 
-The mobile app starts a session with `POST /api/v1/rides/{ride}/sharing` and an Idempotency-Key. Android sends fixes to `POST /api/v1/rides/{ride}/location-beacon` with the upload-only token. The app or notification stops the session with `DELETE /api/v1/rides/{ride}/sharing?generation={generation}` using the original ride credential. Run the server migrations and restart the pilot gateway before using the updated app. [Private ride design](../DESIGN.md#authentication-and-http-api)
+The mobile app starts a session with `POST /api/v1/rides/{ride}/sharing` and an Idempotency-Key. Android sends fixes to `POST /api/v1/rides/{ride}/location-beacon` with the upload-only token. The app or notification stops the session with `DELETE /api/v1/rides/{ride}/sharing?generation={generation}` using the original ride credential. [Private ride design](../DESIGN.md#authentication-and-http-api)
 
 ## Pins and guidance
 
@@ -175,6 +176,6 @@ The mobile app starts a session with `POST /api/v1/rides/{ride}/sharing` and an 
 
 The local MySQL 8.4.3 run passed all ten private-ride and concurrency tests, including the final-slot race and fixed checkpoint promotion. Separate checks raced a beacon against stop, leave, removal, closure and expiry. Each cleared the affected session and location.
 
-Run `php artisan migrate` in the server project and restart the gateway. The pin migration adds `ride_pins` and permits an official checkpoint outside the itinerary. In the mobile project, configure the staging origin or wireless enrollment, refresh the plugin with `composer reinstall riders/android-location` and build the updated Android APK. The December 23 prototype APK predates private-ride guidance.
+Run `php artisan migrate` in the server project. The pin migration adds `ride_pins` and permits an official checkpoint outside the itinerary. [Build the updated Android APK](#build-android) before checking guidance. The December 23 prototype APK predates private-ride guidance.
 
 Run the mobile tests with `php artisan test` and the gateway test with `node --test tests/pilot-gateway.test.mjs`. The Android launcher and in-app brand use the [Riders Locator icon](public/images/riders-locator.png).

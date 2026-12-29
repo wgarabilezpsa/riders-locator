@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Models\PrototypeRun;
 use App\Services\LocationFix;
-use App\Services\PrivateRides;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -61,7 +60,7 @@ class PrototypeRunController extends Controller
 
             return $this->json([
                 'generation' => $run->generation,
-                'upload_endpoint' => route('prototype.beacon', ['run' => $run->id], absolute: false),
+                'upload_endpoint' => route('private-rides.beacon', ['ride' => $run->id], absolute: false),
                 'upload_token' => $token,
                 'expires_at' => $run->expires_at,
             ], 201);
@@ -83,12 +82,6 @@ class PrototypeRunController extends Controller
 
     public function beacon(Request $request, string $run): Response
     {
-        if (config('rides.enabled') && (! config('prototype.enabled') || DB::table('rides')->where('id', strtoupper($run))->exists())) {
-            app(PrivateRides::class)->beacon($request, strtoupper($run));
-
-            return response()->noContent(204, ['Cache-Control' => 'no-store']);
-        }
-
         return $this->withRun($request, $run, 'upload_token_hash', function (PrototypeRun $run, int $now) use ($request): Response {
             $fix = LocationFix::newerThan($request, $now, $run->sharing_started_at, $run->expires_at, $run->last_capture_at);
             if ($fix !== null) {
@@ -105,7 +98,7 @@ class PrototypeRunController extends Controller
 
     private function withRun(Request $request, string $id, string $credential, Closure $action): Response
     {
-        if (! config('prototype.enabled')) {
+        if (! config('prototype.enabled') || config('rides.enabled')) {
             return $this->json(['code' => 'prototype_unavailable'], 404);
         }
 

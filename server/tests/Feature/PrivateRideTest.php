@@ -16,7 +16,7 @@ class PrivateRideTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['rides.enabled' => true, 'app.key' => 'base64:'.base64_encode(random_bytes(32))]);
+        config(['rides.enabled' => true]);
     }
 
     public function test_leader_can_create_invite_start_and_close_a_ride(): void
