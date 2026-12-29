@@ -15,6 +15,9 @@ class RideLeaderController
     public function login(Request $request): JsonResponse
     {
         $data = $request->validate(['email' => ['required', 'email', 'max:254'], 'password' => ['required', 'string', 'max:255']]);
+        if (strlen($data['password']) > 72 || str_contains($data['password'], "\0")) {
+            RideAccess::fail('invalid_credential', 401);
+        }
         $user = User::query()->where('email', Str::lower($data['email']))->first();
         if ($user === null) {
             Hash::make(Str::random(32));
@@ -27,7 +30,7 @@ class RideLeaderController
             $user->update(['password' => $data['password']]);
         }
 
-        $expiresAt = now()->addHours(24);
+        $expiresAt = now()->addHours(config('rides.leader_hours'));
         $token = $user->createToken('android-rides', ['ride-leader'], $expiresAt);
 
         return response()->json(['leader_token' => $token->plainTextToken, 'expires_at' => $expiresAt->getTimestampMs()]);

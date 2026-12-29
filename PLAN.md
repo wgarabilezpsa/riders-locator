@@ -4,6 +4,31 @@ Build a NativePHP app for iOS and Android where every member of a private ride r
 
 The [implementation design](DESIGN.md) keeps the full ride flow inside the app, including leader sign-in, joining, location sharing, pins, regrouping, and turn-by-turn directions. A hosted Laravel API syncs the ride.
 
+## Delivery roadmap
+
+**Next up is Phase 1.** The repository already contains private ride endpoints, enrollment, Android setup and security tests. Treat those as work to verify. All release gates are pending. Follow the [server checklist](DEPLOYMENT.md) first. The phase numbers here supersede older prototype labels in mobile and server instructions.
+
+| Phase | Work in order | Evidence required to move on |
+| --- | --- | --- |
+| 1. Server foundation | Standardize MySQL 8.4, review access and retention, replace fixed capacity, freeze the API examples. | Fresh install and upgrade pass. MySQL race, isolation and abuse tests pass for independent leaders and rooms above 20. |
+| 2. Remote staging | Build from GitHub, deploy over HTTPS, monitor cleanup and rehearse recovery. | A failed check blocks deployment. A passing push reaches two networks. Verify rollback and restore before live location tests. |
+| 3. App integration | Prove signed background sharing, then complete enrollment, join, reconnect, consent and revocation against staging. | Android and iOS evidence for supported modes, locked screens, restart and access loss. |
+| 4. UI and guidance | Review existing screens with riders, redesign the room and setup flows, then integrate pins and navigation. | Both roles complete the [device scenarios](DESIGN.md#build-order-and-acceptance) on signed builds. |
+| 5. Field and release | Load test first, run the baseline ride, then expand in measured steps. | Meet [pilot targets](#pilot-acceptance), document safe capacity and verify production operations separately. |
+| 6. Membership and subscriptions | Add clubs and delegated leaders, then billing. | Cross-club isolation and payment lifecycle tests pass before charging anyone. |
+
+For each gate record pass, fail or pending, commit, environment, device/build where applicable, sanitized evidence, blocker and responsible person. Recheck affected gates after changes.
+
+### Recommended implementation order
+
+1. Run [local setup and tests](README.md#local-setup), verify [isolated MySQL CI](.github/workflows/checks.yml) on the proposed change and rehearse migration from a sanitized previous schema. Record the results in the [server checklist](DEPLOYMENT.md).
+2. Capture current API examples and close access and retention gaps. Add per-ride capacity, then freeze the updated examples after both clients can parse them.
+3. Measure the local load baseline. Prepare signing, phones and iOS build access in parallel. Keep hosted load checks for Phase 2 and field measurements for Phase 5.
+4. Deploy to private staging and prove recovery. Use synthetic data for the two-network smoke test. Reserve signed background guidance and real location trials for Phase 3 after recovery passes.
+5. Complete room UX and guidance before the 20-person pilot. Expand one variable at a time, then tackle clubs and billing.
+
+Use these phase numbers when older pilot instructions refer to milestones. For routine changes use [riders-test-reuse](.agents/skills/riders-test-reuse/SKILL.md) to identify existing evidence and missing coverage.
+
 ## How a ride works
 
 1. **Create the ride.** The leader signs in within the app, names the ride, pins the first regroup point, and adds a recognizable name or address. They generate a ride code for the group and can designate a sweep after riders join.
@@ -34,7 +59,7 @@ Keep group sharing active when a rider enters or exits the app's navigation scre
 | Rider and leader app | NativePHP Mobile 4.x and EDGE. All screens and controls run in the app. |
 | Google Maps and directions | One NativePHP Swift/Kotlin plugin wraps Google's native map and Navigation SDK. It draws live positions and pins and starts turn-by-turn guidance inside the app. |
 | Location capture | Use a native uploader that keeps at most the latest fix in memory. Test the NativePHP Geolocation beacon first and use a Swift/Kotlin uploader if the stock beacon cannot meet the retention or lifecycle requirements. |
-| Live room | Poll the ride snapshot about every three seconds while the ride map or guidance is visible. Fetch immediately on return or reconnect, jitter the polling interval, and back off on failure. The pilot supports one room with up to 20 members, including the leader. Consider WebSockets if measured latency or traffic warrants them. |
+| Live room | Poll the ride snapshot about every three seconds while the ride map or guidance is visible. Fetch immediately on return or reconnect, jitter the polling interval, and back off on failure. Support multiple concurrent rooms with independently authorized leaders. Consider WebSockets if measured latency or traffic warrants them. |
 | Data | Store one live location and one fixed pin per member. Copy the official regroup point onto the ride and version it so phones can distinguish changes during guidance. See the [data model](DESIGN.md#data-model) for schema details. |
 
 Use a Google Cloud project with billing enabled for production. Restrict native keys to the Android package and signing certificate or the iOS bundle ID, and to the APIs each build needs. Request directions when a rider chooses a fixed destination, and monitor navigation request usage. [Android Navigation SDK setup](https://developers.google.com/maps/documentation/navigation/android-sdk/set-up-project), [iOS Navigation SDK setup](https://developers.google.com/maps/documentation/navigation/ios-sdk/xcode-setup), [Navigation SDK billing](https://developers.google.com/maps/documentation/navigation/android-sdk/pricing)
@@ -63,12 +88,7 @@ Derive rider identity from the authenticated room membership for live uploads an
 
 ## Build and pilot
 
-| Milestone | What to deliver |
-| --- | --- |
-| 1. Phone prototype | In signed Android and iOS builds, share a test pin between two phones and navigate to it while uploading locations. Test screen lock, stops, expiry, retention, and recovery from signal loss. Choose the uploader and the ride modes that pass on both platforms before building the complete ride flow. |
-| 2. Private rides | Implement leader and rider flows, the 20-member cap, invite revocation, consent, roster, live and stale status, and sharing controls. Verify reconnect and restart behavior before integrating the full navigation flow. |
-| 3. Member pins and regroup | Add member pins, checkpoint management, guidance, checkpoint updates during guidance, and the in-app fallback. Exercise ahead, behind, and missed-turn scenarios on a real route. |
-| 4. Field pilot | Confirm the signed builds pass locked-screen sharing and the core ride flows before distribution to the pilot group. Run the acceptance checks below with one 20-member room, including the leader, before expanding the pilot. |
+Use 20 participants including the leader as a repeatable field baseline. Increase room size and concurrent rooms separately. Publish only measured limits.
 
 ### Pilot acceptance
 
@@ -77,8 +97,20 @@ Derive rider identity from the authenticated room membership for live uploads an
 - A leader can sign in, create, manage, and end a ride inside the app. A rider can join with a code, share, pin, and start and end turn-by-turn guidance inside the same app on Android and iOS.
 - Every joined member, including one who declines sharing, can see the complete roster and the latest available positions of members who share. A rider who gets ahead, falls behind, or takes a wrong turn can select any rider and open directions to the official regroup point. A temporary tile failure still leaves the roster and last synced checkpoint visible.
 - A regular member can create, move, or remove their own pin, and every connected member sees the change on the next successful refresh. A promoted pin stays fixed as the official checkpoint if the original pin moves or disappears. A rider in guidance sees a new checkpoint and must accept it before guidance switches. Test route creation without coverage, loss of coverage mid-route, and reopening the app offline.
-- A removed rider loses access and cannot rejoin with the revoked code. The client clears the room on confirmed access loss. A regular member cannot edit someone else's pin or replace the official checkpoint. Concurrent joins respect the 20-member limit. Delayed beacons cannot restore a marker after stop, removal, or ride closure, and an offline stop retried after restart leaves a newer sharing session active. Expired coordinates disappear from snapshots even if a purge job is delayed.
+- A removed rider loses access and cannot rejoin with the revoked code. The client clears the room on confirmed access loss. A regular member cannot edit someone else's pin or replace the official checkpoint. Concurrent joins respect the configured room capacity. Delayed beacons cannot restore a marker after stop, removal, or ride closure, and an offline stop retried after restart leaves a newer sharing session active. Expired coordinates disappear from snapshots even if a purge job is delayed.
 
 ## Route progress after the pilot
 
+Optional Phase 5 experiment. This does not block release.
+
 Add optional route import so a rider can see **Ahead of leader by 1.2 km** or **Behind leader by 800 m**. Match each fresh fix to an ordered route and compare the distance traveled along that route. On loops, parallel roads, and intersecting segments, use prior progress and heading when available to resolve ambiguity. Show **Route position uncertain** when the app cannot distinguish plausible segments. Keep the regroup point available throughout.
+
+## Phase 6. Membership and subscriptions
+
+Recommend one subscription per riding club. One owner pays and delegates to several leaders. Members and invited guests ride free. A person can lead one club and ride in another. Start with a free club tier and a paid tier for more active leaders and simultaneous rooms. Set prices and quotas after measuring operating costs. Keep technical room capacity separate from plan limits.
+
+First ship free club membership and role tests. Then trial billing in a sandbox. Only enable charges after reconciliation and recovery tests pass. See the [authorization design](DESIGN.md#club-membership-and-billing).
+
+- Define plans, trial and renewal rules, cancellation, grace periods and what happens to a ride in progress. Start with a subscription check when creating a new ride. Allow current members to finish a ride, stop sharing and leave even if a subscription expires.
+- Store provider customer and subscription IDs, entitlement status and expiry separately from device enrollment, sign-in tokens and ride memberships. Resolve access on the server. Verify provider events, deduplicate event IDs, reconcile missed or out-of-order updates and restrict billing records to the account owner.
+- Choose a payment provider after reviewing distribution requirements. Test purchases, renewals, cancellation, refunds, duplicate events, service interruptions and recovery in a sandbox before activating paid access. Keep prices and product IDs in configuration or the provider catalog.

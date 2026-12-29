@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\PilotDevices;
 use App\Services\PrivateRides;
 use App\Services\RideAccess;
 use Illuminate\Http\JsonResponse;
@@ -109,6 +110,32 @@ class PrivateRideController
     public function startSharing(Request $request, string $ride): JsonResponse
     {
         return response()->json($this->rides->startSharing($request, strtoupper($ride), $this->idempotencyKey($request)), 201);
+    }
+
+    public function pilotAccess(Request $request, PilotDevices $devices): Response
+    {
+        if (! config('rides.enabled') || ! config('rides.pilot_required')) {
+            abort(404);
+        }
+        $hash = $devices->deviceHash($request);
+        if ($request->isMethod('POST')) {
+            $devices->enroll($hash, $request->header('X-Riders-Enrollment-Code', ''));
+        } elseif (! $devices->allows($hash)) {
+            RideAccess::fail('pilot_access_denied', 403);
+        }
+
+        return response()->noContent(204, ['X-Riders-Pilot-Access' => 'ok']);
+    }
+
+    public function beacon(Request $request, string $ride, PrototypeRunController $prototype): \Symfony\Component\HttpFoundation\Response
+    {
+        if (! config('rides.enabled')) {
+            return $prototype->beacon($request, $ride);
+        }
+
+        $this->rides->beacon($request, strtoupper($ride));
+
+        return response()->noContent();
     }
 
     public function stopSharing(Request $request, string $ride): Response

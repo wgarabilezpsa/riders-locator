@@ -1,0 +1,31 @@
+{
+    "name": "riders/locator",
+    "description": "Local commands for the Riders' Locator API and NativePHP app",
+    "type": "project",
+    "scripts": {
+        "setup": [
+            "Composer\\Config::disableProcessTimeout",
+            "@composer --working-dir=server setup",
+            "@composer --working-dir=mobile setup"
+        ],
+        "test": [
+            "Composer\\Config::disableProcessTimeout",
+            "@composer --working-dir=server test",
+            "@composer --working-dir=mobile test"
+        ],
+        "dev": [
+            "Composer\\Config::disableProcessTimeout",
+            "@composer --working-dir=server dev"
+        ],
+        "android": [
+            "Composer\\Config::disableProcessTimeout",
+            "@composer --working-dir=mobile android --"
+        ]
+    },
+    "scripts-descriptions": {
+        "setup": "Install both locked dependency sets and initialize missing local environments.",
+        "test": "Run the isolated MySQL suite and the mobile PHP tests.",
+        "dev": "Serve the API on loopback port 8000.",
+        "android": "Refresh the local plugin and run a debug build on a connected Android device."
+    }
+}

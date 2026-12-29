@@ -1,0 +1,63 @@
+name: Build checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+          MYSQL_DATABASE: riders_testing
+          MYSQL_USER: riders_test
+          MYSQL_PASSWORD: disposable-ci-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@fcafdd6392932010c2bd5094439b8e33be2a8a09 # 2.37.0
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, pdo_sqlite, zip, intl
+          tools: composer:v2
+          coverage: none
+      - name: Install both locked applications
+        run: |
+          composer validate --no-check-publish
+          composer --working-dir=server validate --no-check-publish
+          composer --working-dir=mobile validate --no-check-publish
+          composer setup
+      - name: Test the API on isolated MySQL and require the final-slot race
+        working-directory: server
+        env:
+          DB_PORT: ${{ job.services.mysql.ports[3306] }}
+          DB_PASSWORD: disposable-ci-only
+        run: |
+          php artisan test --log-junit="$RUNNER_TEMP/server.xml"
+          php -r '
+            $report = simplexml_load_file($argv[1]);
+            $race = $report->xpath("//testcase[@name=\"test_only_one_of_two_concurrent_joins_gets_the_last_slot\"]");
+            if (count($race) !== 1 || (int) $race[0]["assertions"] < 1) {
+                fwrite(STDERR, "Missing MySQL final-slot race.\n");
+                exit(1);
+            }
+          ' "$RUNNER_TEMP/server.xml"
+      - name: Validate the Android plugin and test mobile screens
+        run: composer --working-dir=mobile test
+      - name: Audit server dependencies
+        run: composer --working-dir=server audit --locked

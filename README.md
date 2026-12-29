@@ -1,23 +1,38 @@
 # Riders' Locator
 
-The [product plan](PLAN.md) and [implementation design](DESIGN.md) start with a signed two-phone feasibility test. `server/` is the Laravel 13 API and `mobile/` is the NativePHP Mobile 4 EDGE app. The first development slice provides the test-run API and an observer screen that can set a destination and display the latest accepted location.
+The Laravel 13 API lives in [server/](server/README.md). The [NativePHP app](mobile/README.md) contains the Android ride screens, guidance and location plugin. Start with the commands below. For release planning, see the [roadmap](PLAN.md#delivery-roadmap), [server checklist](DEPLOYMENT.md) and [design](DESIGN.md).
 
 ## Local setup
 
-In `server/`, with PHP 8.3 or later and Composer installed, run the following on a fresh checkout. The example configuration uses SQLite for local development. For staging, configure the `DB_*` settings for MySQL 8.4 and serve `server/public` over HTTPS.
+From the repository root, use **PHP 8.3** with `pdo_mysql`, `pdo_sqlite` and `zip`, Composer 2.8+ and MySQL 8.4. The Android runtime in [nativephp.lock](mobile/nativephp.lock) requires a matching host PHP minor version. Laragon users can run these commands in the Laragon terminal.
 
 ```powershell
-composer install
-Copy-Item .env.example .env
-php artisan key:generate
-New-Item -ItemType File -Path database/database.sqlite
-php artisan migrate
-php artisan test
+composer setup
+composer test
 ```
 
-Enable `RIDERS_PROTOTYPE_ENABLED=true` on the test backend. Use `php artisan prototype:create --minutes=60` to create a run and issue a participant token. Enter the same run ID and participant token on two trusted test phones. Keep the token out of source control, build settings, command transcripts, and support logs. Run the Laravel scheduler every minute on staging so expired fixes and runs are physically deleted. `php artisan prototype:purge` runs that cleanup directly.
+`setup` installs the dependencies pinned in both lockfiles, creates missing local environments with separate keys and prepares mobile SQLite. It preserves existing environments and leaves server migrations to you. The API serves its stylesheet directly from `server/public`. No Node or Android SDK is needed for these commands.
 
-In `mobile/`, run `composer install`, copy `.env.example` to `.env`, and run `php artisan key:generate`. Set `RIDERS_PROTOTYPE_API_ORIGIN` to the staging HTTPS origin and `NATIVEPHP_APP_ID` to the test build's package or bundle ID. `php artisan test` exercises the EDGE screen without a phone. Follow the platform setup to install and run a native build. [NativePHP installation](https://nativephp.com/docs/mobile/4/getting-started/installation), [NativePHP build environment](https://nativephp.com/docs/mobile/4/getting-started/environment-setup)
+`test` starts a temporary MySQL instance, checks database isolation, runs the API suite including concurrent joins, validates the location plugin and runs the mobile PHP tests. It looks for `mysqld` on PATH and under Laragon. See [test options](server/README.md#test) for other installations and focused tests.
+
+| Task | Run from the repository root |
+| --- | --- |
+| Work on one app | `composer --working-dir=server setup` or `composer --working-dir=mobile setup` |
+| Test one app | `composer --working-dir=server test` or `composer --working-dir=mobile test` |
+| Start the local API | `composer dev` after the database steps below |
+| Build and launch Android | `composer android -- SERIAL` after [Android setup](mobile/README.md#build-android) |
+
+### Run a private ride locally
+
+1. Create a local MySQL database (the example uses `riders_db`) and a user limited to it. In `server/.env`, replace the example `root` login with that user's `DB_USERNAME` and `DB_PASSWORD` and check the host, port and database name. If upgrading a SQLite checkout, [plan the data transfer](DEPLOYMENT.md#phase-1-reviewable-changes-in-merge-order) before changing connections.
+2. Set `RIDERS_RIDE_ENABLED=true`, `RIDERS_PILOT_REQUIRED=true` and `RIDERS_PROTOTYPE_ENABLED=false` in `server/.env`. Run `php server/artisan migrate`, then `composer dev`. Check [the local health endpoint](http://127.0.0.1:8000/up). Run `php server/artisan schedule:work` in a second terminal while testing rides.
+3. Follow [Android setup](mobile/README.md#build-android) for USB HTTPS or an enrolled staging device. Use [Laravel enrollment](server/README.md#connect-phones) for each phone. Keep server credentials out of `mobile/.env` because the app bundles it.
+
+### Local prototype only
+
+For a separate USB prototype, set `RIDERS_PROTOTYPE_ENABLED=true` and `RIDERS_RIDE_ENABLED=false` on a local test backend. From `server/`, use `php artisan prototype:create --minutes=60` to create a run and issue a participant token. Enter the same run ID and participant token on two trusted test phones. Keep the token out of source control, build settings, command transcripts, and support logs. Run the Laravel scheduler every minute locally so expired fixes and runs are physically deleted. `php artisan prototype:purge` runs that cleanup directly.
+
+Use the [USB prototype procedure](mobile/README.md#test-on-one-or-two-usb-connected-android-tablets) to connect the observer and sender.
 
 ## Prototype API
 
@@ -35,6 +50,6 @@ For a smoke test, set a destination from the observer or API, start sharing thro
 
 ## Signed-device milestone
 
-The observer and beacon contract are ready for the native sender and in-app Google guidance. The stock Geolocation documentation describes a durable recorder and recovery after process death and reboot. Verify whether the installed plugin can disable both behaviors before adopting it. The design calls for a Swift and Kotlin uploader if the stock path fails these checks. [NativePHP Geolocation beacon](https://nativephp.com/plugins/nativephp/mobile-geolocation#position-sharing-live-location-beacon)
+The Android app includes a Kotlin foreground uploader and in-app guidance. See [prior Android evidence](mobile/README.md#android-device-evidence) for the tested builds. Repeat the required checks on the release candidate.
 
 Completing the milestone requires staging HTTPS, restricted Google SDK keys, an Android build toolchain, an iOS signing and build path, and physical phones. The uploader choice, riding modes, and screen-lock behavior remain pending signed-device evidence. [Feasibility checks](DESIGN.md#nativephp-background-feasibility)

@@ -169,7 +169,7 @@ return [
     |
     */
 
-    'secure' => env('SESSION_SECURE_COOKIE'),
+    'secure' => ! in_array(env('APP_ENV'), ['local', 'testing'], true) || env('SESSION_SECURE_COOKIE', false),
 
     /*
     |--------------------------------------------------------------------------

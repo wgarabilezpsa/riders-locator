@@ -2,7 +2,7 @@
 
 Use **NativePHP Mobile** for every rider and leader screen on iOS and Android. The ride opens on a native Google map. Turn-by-turn directions run on a navigation screen in the same app. A hosted **Laravel API** handles sign-in, ride codes, and live room state.
 
-This design implements the [product plan](PLAN.md). The pilot supports up to 20 members, including the leader, in one private room. Every joined rider can see the full roster and current shared positions. During an active ride, each member can drop one fixed pin. The leader can set the official regroup point from any member's pin.
+This design implements the [product plan](PLAN.md). Multiple leaders can operate separate private rooms concurrently. Every joined rider can see the full roster and current shared positions. During an active ride, each member can drop one fixed pin. The leader can set the official regroup point from any member's pin.
 
 ## Platform and dependencies
 
@@ -14,7 +14,7 @@ This design implements the [product plan](PLAN.md). The pilot supports up to 20 
 | Maps and navigation | A custom NativePHP EDGE plugin in Swift and Kotlin exposes the native Google map and Navigation SDK. It draws group markers and starts turn-by-turn guidance inside the app. |
 | Delivery | Laragon and Composer for local backend development. Build Android on Windows and use macOS with Xcode or a hosted build service for iOS. Verify the pilot on signed builds and physical phones. |
 
-Laragon has PHP 8.3.30 and MySQL 8.4.3 on this machine. NativePHP bundles PHP 8.4 on phones. In the prototype, verify compatibility and record the exact framework, plugin, and SDK versions, build toolchain, minimum OS versions, and phones tested. The Geolocation plugin is listed as premium. [NativePHP installation](https://nativephp.com/docs/mobile/4/getting-started/installation), [Build environment](https://nativephp.com/docs/mobile/4/getting-started/environment-setup), [Bundled PHP runtime](https://nativephp.com/docs/mobile/4/the-basics/overview), [Geolocation plugin](https://nativephp.com/plugins/nativephp/mobile-geolocation), [Laravel release requirements](https://laravel.com/docs/13.x/releases)
+For [local builds](README.md#local-setup), match the host PHP minor version to [nativephp.lock](mobile/nativephp.lock), currently PHP 8.3. The [Android implementation](mobile/README.md#build-android) uses a local Kotlin plugin. Record the exact framework, plugin, SDK and build toolchain versions, minimum OS versions and phones tested with each candidate. [NativePHP installation](https://nativephp.com/docs/mobile/4/getting-started/installation), [Build environment](https://nativephp.com/docs/mobile/4/getting-started/environment-setup), [Bundled PHP runtime](https://nativephp.com/docs/mobile/4/the-basics/overview), [Geolocation plugin](https://nativephp.com/plugins/nativephp/mobile-geolocation), [Laravel release requirements](https://laravel.com/docs/13.x/releases)
 
 ## Application structure
 
@@ -90,7 +90,7 @@ Use round markers with initials for live positions, diamonds for fixed member pi
 | Start the ride once the first checkpoint is set | Leader | Lobby |
 | End the ride | Leader | Lobby, Active |
 
-Creating a ride also creates its leader membership and reserves one of the 20 slots. The leader manages the ride with their account and uses that membership for sharing and pinning. A room starts in **Lobby**, can move to **Active**, and becomes **Ended** or **Expired** from either open state. Expiry is 12 hours from creation by default. Late arrivals can join while the code is usable and a slot is free. Leaving frees a rider's slot. The leader can end the room for everyone.
+Creating a ride also creates its leader membership and reserves one place against the configured room capacity. The leader manages the ride with their account and uses that membership for sharing and pinning. A room starts in **Lobby**, can move to **Active**, and becomes **Ended** or **Expired** from either open state. Expiry is 12 hours from creation by default. Late arrivals can join while the code is usable and a slot is free. Leaving frees a rider's slot. The leader can end the room for everyone.
 
 Removing a rider revokes their membership and credentials, clears their location and pin, and revokes the current invite in the same transaction. Joining stays closed until the leader issues a replacement code. Other members retain their access. Clear the sweep assignment when that member leaves or is removed. At room closure, revoke invite and upload access and clear live positions, pins, and checkpoint details. Apply the same cutoff to every request even if cleanup is delayed.
 
@@ -113,10 +113,15 @@ Use foreign keys, UTC timestamps, and fixed-precision coordinates such as `DECIM
 
 ## Authentication and HTTP API
 
+For hosted pilots, check device enrollment before leader login or invite redemption. The [private ride middleware](server/app/Http/Middleware/PrivateRideApi.php) returns `403 pilot_access_denied` for a denied device when enrollment is required. Both clients should stop automatic retries and offer enrollment recovery. Distinguish this from losing access to one ride. Include both errors in the client fixtures.
+
+Proposed capacity contract for Phase 1. Return integer `capacity` and `remaining_places` in create and snapshot responses. Calculate both from the same room view, counting the leader once. Treat availability as advisory until join commits. An existing room keeps its limit when the server default changes.
+
 Leaders sign in on a native screen. The backend validates credentials and issues an expiring Laravel Sanctum token. Apply ride ownership checks on each management endpoint. Riders enter or paste the ride code and receive a separate expiring member credential scoped to that ride. Use high-entropy codes that are easy to copy, redeem them through a POST body, and keep them out of URLs and logs. Store device credentials in NativePHP Secure Storage. Location uploads use a separate credential scoped to the member and active generation. [Laravel Sanctum](https://laravel.com/docs/13.x/sanctum), [NativePHP Secure Storage](https://nativephp.com/plugins/nativephp/mobile-secure-storage)
 
 | Operation | API route |
 | --- | --- |
+| Pilot access | `GET` or `POST /api/v1/pilot-access` |
 | Leader sign-in or sign-out | `POST /api/v1/leader/login` or `POST /api/v1/leader/logout` |
 | List or create the leader's rides | `GET /api/v1/rides` or `POST /api/v1/rides` |
 | Join with a ride code | `POST /api/v1/ride-invites/redeem` |
@@ -164,12 +169,15 @@ The documented beacon uses a recorder that writes a durable local trail and can 
 
 ## Build order and acceptance
 
-| Milestone | Completion check |
+Use the [roadmap](PLAN.md#delivery-roadmap) for sequence and the [deployment checklist](DEPLOYMENT.md) for Phases 1 and 2. Resolve differences between the target API here and actual routes before mobile integration. Hosted tests use enrolled private rides with the prototype disabled.
+
+| Phase | Completion check |
 | --- | --- |
-| 1. Native feasibility | Run a minimal two-phone flow against a staging beacon endpoint. One phone sets a test destination and the other guides to it while sharing. Pass the locked-screen, lifecycle, retention, and permission checks on both platforms and verify the in-app fallback with location or navigation terms declined. Record the chosen uploader and enable only the ride modes that pass on the pilot routes on both platforms. |
-| 2. Private rides | Verify leader sign-in and room management, join and restart recovery, invite revocation, roster, access isolation, consent, sharing lifecycle, and local marker expiry. Run transaction and authorization tests against MySQL. |
-| 3. Pin and guidance flow | One rider drops a pin, another navigates to it, and the leader makes it official. Verify that the official point stays fixed when the source pin changes. Change the official point while a rider is in guidance and verify the destination changes only on acceptance. Exercise a missing route, tile failure, offline restart, and loss of connectivity mid-route. |
-| 4. Field pilot | Complete the signed-device checks before distributing to the pilot group. Run one 20-member room across Android and iOS on a representative route, including a missed turn, mixed coverage, and regrouping. Complete the [pilot acceptance checks](PLAN.md#pilot-acceptance) and the measurements below before expanding the pilot. |
+| 3. Native feasibility | Run a minimal two-phone flow against a staging beacon endpoint. One phone sets a test destination and the other guides to it while sharing. Pass the locked-screen, lifecycle, retention, and permission checks on both platforms and verify the in-app fallback with location or navigation terms declined. Record the chosen uploader and enable only the ride modes that pass on the pilot routes on both platforms. |
+| 3. Private rides | Verify leader sign-in and room management, join and restart recovery, invite revocation, roster, access isolation, consent, sharing lifecycle, and local marker expiry. Run transaction and authorization tests against MySQL. |
+| 4. Room UX | Test setup, join and recovery on small screens with large text. Keep sharing status, stop, regroup and offline age visible. Verify contrast in sunlight, screen reader labels and a usable roster without map tiles. Require confirmation for removal and ending a ride. |
+| 4. Pin and guidance flow | One rider drops a pin, another navigates to it, and the leader makes it official. Verify that the official point stays fixed when the source pin changes. Change the official point while a rider is in guidance and verify the destination changes only on acceptance. Exercise a missing route, tile failure, offline restart, and loss of connectivity mid-route. |
+| 5. Field pilot | Complete the signed-device checks before distributing to the pilot group. Run one 20-member room across Android and iOS on a representative route, including a missed turn, mixed coverage, and regrouping. Complete the [pilot acceptance checks](PLAN.md#pilot-acceptance) and the measurements below before expanding the pilot. |
 
 ### Pilot measurement
 
@@ -186,3 +194,11 @@ Use run-scoped test identifiers and timestamps for measurements. Keep precise co
 - **MySQL integration tests.** Cover a join retry after a lost response, concurrent joins competing for the last slot, invite rotation and rider removal, cross-ride access, and pin ownership. Assert that removal revokes the code and credentials together and that remaining members retain access. Cover a sharing-start retry, a delayed stop for an older generation, expired and future-dated fixes, stationary updates, and duplicate and out-of-order beacons.
 - **Concurrency tests.** Race a beacon against stop, leave, removal, ride closure, and expiration cleanup. After each transaction completes, verify the resulting snapshot and that an obsolete generation cannot restore a marker. Hold back the purge job and verify that expired coordinates never appear in a new snapshot.
 - **Signed-device checks.** Test an offline stop followed by app restart and reconnection, local marker expiry while the viewer is offline, and room-data clearing on confirmed access loss or local room expiry. Verify the guidance change prompt, the roster fallback, the route-error paths, and the approved ride modes on both platforms.
+
+## Club membership and billing
+
+Phase 6 adds clubs, club_memberships (unique club and user, role, status), and a nullable club_id on rides. Preserve existing independent rides. Keep one accountable ride owner. Grant additional managers explicitly per ride through ride_managers. Check active club leadership and the ride grant on each delegated action. Removing a grant must invalidate access immediately. Require ownership transfer before the last owner leaves.
+
+Only the club owner manages billing and leadership. Leaders create rooms for their own club. Club membership alone never grants the roster or locations. Each viewer still joins a ride and sharing remains opt-in. A guest code grants no club privileges.
+
+Key subscriptions by club and provider subscription ID. Derive entitlements from verified provider state. Serialize quota checks and ride creation under a club lock before taking ride locks. Test concurrent creates for the last allowance, demotion during management, cross-club IDs and ownership transfer. After grace, block new paid capacity while preserving active rides and privacy controls.

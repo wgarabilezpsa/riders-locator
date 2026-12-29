@@ -19,12 +19,28 @@ class RideAccess
             : null;
 
         if ($access === null || $access->expires_at === null || $access->expires_at->isPast()
-            || ! $access->can('ride-leader') || ! $access->tokenable instanceof User
+            || $access->name !== 'android-rides' || $access->abilities !== ['ride-leader']
+            || ! $access->tokenable instanceof User
             || ! $access->tokenable->can_lead_rides) {
             self::fail('invalid_credential', 401);
         }
 
         return $access->tokenable->withAccessToken($access);
+    }
+
+    public function recheckLeader(User $owner): void
+    {
+        $token = $owner->currentAccessToken();
+        if ($token === null) {
+            // Internal callers can provision a ride directly for an account.
+            return;
+        }
+
+        $active = PersonalAccessToken::query()->whereKey($token->id)
+            ->where('expires_at', '>', now())->lockForUpdate()->first();
+        if ($active === null || ! User::query()->whereKey($owner->id)->where('can_lead_rides', true)->exists()) {
+            self::fail('invalid_credential', 401);
+        }
     }
 
     public function member(Request $request, string $ride): stdClass
