@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\PersonalAccessToken;
 use stdClass;
 
@@ -18,11 +19,18 @@ class RideAccess
             ? PersonalAccessToken::findToken($token)
             : null;
 
-        if ($access === null || $access->expires_at === null || $access->expires_at->isPast()
+        if ($access === null || $access->expires_at === null || $access->expires_at->lessThanOrEqualTo(now())
             || $access->name !== 'android-rides' || $access->abilities !== ['ride-leader']
             || ! $access->tokenable instanceof User
             || ! $access->tokenable->can_lead_rides) {
             self::fail('invalid_credential', 401);
+        }
+
+        $key = 'ride-leader:'.$access->tokenable_id;
+        if (RateLimiter::hit($key, 60) > 180) {
+            abort(response()->json(['code' => 'too_many_requests'], 429, [
+                'Retry-After' => max(1, RateLimiter::availableIn($key)),
+            ]));
         }
 
         return $access->tokenable->withAccessToken($access);

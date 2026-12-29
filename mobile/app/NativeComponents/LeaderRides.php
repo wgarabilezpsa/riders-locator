@@ -60,6 +60,7 @@ class LeaderRides extends NativeComponent
 
     public function mount(): void
     {
+        $this->needsEnrollment = false;
         $this->origin = app(RideApi::class)->origin();
         if ($this->origin === null) {
             return;
@@ -122,6 +123,16 @@ class LeaderRides extends NativeComponent
 
     public function retry(): void
     {
+        if ($this->needsEnrollment) {
+            // Keep a queued stop in secure storage for the restored session.
+            $this->sharing = [];
+            $this->clearRide();
+            $this->token = '';
+            $this->rides = [];
+            $this->mount();
+
+            return;
+        }
         if (! $this->storageReady) {
             $this->mount();
         } else {
@@ -292,6 +303,7 @@ class LeaderRides extends NativeComponent
         $roster = $snapshot?->rosterAt($snapshot->serverTime + $age, $this->hideOwnLocation()) ?? [];
 
         return view('native.leader-rides', [
+            'needsEnrollment' => $this->needsEnrollment,
             'configured' => $this->origin !== null, 'storageReady' => $this->storageReady,
             'signedIn' => $this->token !== '', 'inRide' => $this->ride !== null,
             'message' => $this->message, 'rides' => $this->rides,
@@ -372,7 +384,7 @@ class LeaderRides extends NativeComponent
 
     private function send(Closure $request, string $failure): ?Response
     {
-        if ($this->elapsed() < $this->retryAt) {
+        if ($this->needsEnrollment || $this->elapsed() < $this->retryAt) {
             return null;
         }
         try {
@@ -387,6 +399,9 @@ class LeaderRides extends NativeComponent
             $this->message = '';
 
             return $response;
+        }
+        if ($this->enrollmentDenied($response)) {
+            return null;
         }
         if ($response->status() === 401 && $this->token !== '') {
             $this->clearSession();

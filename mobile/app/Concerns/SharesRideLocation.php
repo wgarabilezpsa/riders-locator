@@ -6,6 +6,7 @@ use App\Services\PrototypeLocation;
 use App\Services\RideApi;
 use App\Services\RideDevice;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Str;
 
 trait SharesRideLocation
@@ -15,6 +16,28 @@ trait SharesRideLocation
     private string $sharingMessage = '';
 
     private ?string $stoppedGeneration = null;
+
+    private bool $needsEnrollment = false;
+
+    private function enrollmentDenied(Response $response): bool
+    {
+        if ($response->status() !== 403 || $response->json('code') !== 'pilot_access_denied') {
+            return false;
+        }
+
+        // Retain the membership and any queued stop for recovery on the same origin.
+        $this->needsEnrollment = true;
+        if (isset($this->sharing['generation'])) {
+            app(PrototypeLocation::class)->stop($this->sharing['generation']);
+            $this->sharing['stop'] = true;
+            app(RideDevice::class)->write($this->sharing, 'sharing');
+        }
+        $this->clearPlaces();
+        $this->snapshot = null;
+        $this->message = 'Device access ended. Reconnect in Wireless setup, then retry.';
+
+        return true;
+    }
 
     private function restoreSharing(string $ride): void
     {
@@ -66,6 +89,9 @@ trait SharesRideLocation
         } catch (ConnectionException) {
             $this->sharingMessage = 'Could not confirm sharing. Tap Start sharing to retry.';
 
+            return;
+        }
+        if ($this->enrollmentDenied($response)) {
             return;
         }
         if (! $response->successful()) {
@@ -139,6 +165,9 @@ trait SharesRideLocation
         try {
             $response = app(RideApi::class)->stopSharing($this->sharing['ride_id'], $this->rideToken(), $this->sharing['generation']);
         } catch (ConnectionException) {
+            return;
+        }
+        if ($this->enrollmentDenied($response)) {
             return;
         }
         if ($response->noContent() || in_array($response->json('code'), ['ride_closed', 'membership_revoked', 'ride_not_found'], true)) {

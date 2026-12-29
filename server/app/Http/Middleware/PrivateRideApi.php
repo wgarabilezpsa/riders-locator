@@ -2,7 +2,6 @@
 
 namespace App\Http\Middleware;
 
-use App\Services\PilotDevices;
 use App\Services\RideAccess;
 use Closure;
 use Illuminate\Http\Request;
@@ -10,8 +9,6 @@ use Symfony\Component\HttpFoundation\Response;
 
 class PrivateRideApi
 {
-    public function __construct(private readonly PilotDevices $devices) {}
-
     public function handle(Request $request, Closure $next): Response
     {
         if ($request->routeIs('private-rides.beacon') && ! config('rides.enabled') && config('prototype.enabled')) {
@@ -24,12 +21,10 @@ class PrivateRideApi
             return $next($request);
         }
 
-        $hash = $this->devices->deviceHash($request);
-        if (! $this->devices->allows($hash)) {
+        // The private-rides limiter verifies enrollment before assigning its buckets.
+        if (! $request->attributes->has('pilot_device')) {
             RideAccess::fail('pilot_access_denied', 403);
         }
-
-        $request->attributes->set('pilot_device', $hash);
 
         return $next($request);
     }

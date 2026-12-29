@@ -1,5 +1,5 @@
 <native:column class="w-full gap-2 rounded-2xl bg-theme-surface p-4">
-    <native:text class="text-lg font-bold text-theme-on-surface">Riders ({{ count($roster) }}/20)</native:text>
+    <native:text class="text-lg font-bold text-theme-on-surface">Riders ({{ count($roster) }}/{{ $snapshot->capacity }})</native:text>
     @foreach ($roster as $rider)
         <native:column class="w-full gap-2 py-2" key="{{ $rider['id'] }}">
             <native:row class="w-full items-center gap-3">

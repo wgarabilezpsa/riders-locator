@@ -1,0 +1,57 @@
+{
+  "enroll": {
+    "method": "POST", "path": "/api/v1/pilot-access",
+    "headers": {"X-Riders-Pilot-Key": "<device>", "X-Riders-Enrollment-Code": "000000000000"},
+    "status": 204, "response_headers": {"X-Riders-Pilot-Access": "ok"}
+  },
+  "login": {
+    "method": "POST", "path": "/api/v1/leader/login",
+    "request": {"email": "leader@example.test", "password": "<password>"},
+    "status": 200, "response": {"leader_token": "<leader>", "expires_at": 1800086400000}
+  },
+  "create": {
+    "method": "POST", "path": "/api/v1/rides", "bearer": "leader",
+    "request": {"title": "Loop", "mode": "motorcycle", "display_name": "Leader", "checkpoint": {"label": "Start", "latitude": 0, "longitude": 0}},
+    "status": 201, "response": {"ride_id": "01J00000000000000000000001", "expires_at": 1800043200000, "code": "00000000", "capacity": 20, "remaining_places": 19}
+  },
+  "join": {
+    "method": "POST", "path": "/api/v1/ride-invites/redeem", "headers": {"Idempotency-Key": "<join-key>"},
+    "request": {"code": "00000000", "display_name": "Rider"},
+    "status": 201, "response": {"ride_id": "01J00000000000000000000001", "member_id": "01J00000000000000000000003", "member_token": "<member>"}
+  },
+  "activate": {"method": "POST", "path": "/api/v1/rides/{ride}/start", "bearer": "leader", "status": 204},
+  "share": {
+    "method": "POST", "path": "/api/v1/rides/{ride}/sharing", "bearer": "member", "headers": {"Idempotency-Key": "<start-key>"},
+    "status": 201, "response": {"generation": "01J00000000000000000000004", "upload_token": "<upload>", "upload_endpoint": "/api/v1/rides/01J00000000000000000000001/location-beacon", "server_time": 1800000001000, "expires_at": 1800043200000}
+  },
+  "beacon": {
+    "method": "POST", "path": "/api/v1/rides/{ride}/location-beacon", "bearer": "upload",
+    "request": {"latitude": 0, "longitude": 0, "accuracy": 5, "timestamp": 1800000002000}, "status": 204
+  },
+  "snapshot": {
+    "method": "GET", "path": "/api/v1/rides/{ride}/snapshot", "bearer": "member", "status": 200,
+    "response": {
+      "server_time": 1800000003000,
+      "ride": {"id": "01J00000000000000000000001", "title": "Loop", "status": "active", "mode": "motorcycle", "expires_at": 1800043200000, "capacity": 20, "remaining_places": 18},
+      "viewer": {"role": "rider", "member_id": "01J00000000000000000000003", "generation": "01J00000000000000000000004"},
+      "invite_active": false,
+      "members": [
+        {"id": "01J00000000000000000000002", "display_name": "Leader", "role": "leader", "sharing": false, "location": null},
+        {"id": "01J00000000000000000000003", "display_name": "Rider", "role": "rider", "sharing": true, "location": {"latitude": 0, "longitude": 0, "accuracy": 5, "captured_at": 1800000002000, "received_at": 1800000002000, "expires_at": 1800000302000}}
+      ],
+      "pins": [], "stops": [{"label": "Start", "address": null, "latitude": 0, "longitude": 0}], "current_stop": 0,
+      "checkpoint": {"label": "Start", "address": null, "latitude": 0, "longitude": 0, "revision": 1}
+    }
+  },
+  "stop": {"method": "DELETE", "path": "/api/v1/rides/{ride}/sharing?generation={generation}", "bearer": "member", "status": 204},
+  "close": {"method": "POST", "path": "/api/v1/rides/{ride}/end", "bearer": "leader", "status": 204},
+  "logout": {"method": "POST", "path": "/api/v1/leader/logout", "bearer": "leader", "status": 204},
+  "errors": {
+    "device": {"status": 403, "response": {"code": "pilot_access_denied"}},
+    "removed": {"status": 403, "response": {"code": "membership_revoked"}},
+    "closed": {"status": 410, "response": {"code": "ride_closed"}},
+    "invalid": {"status": 401, "response": {"code": "invalid_credential"}},
+    "cross_room": {"status": 404, "response": {"code": "ride_not_found"}},
+    "full": {"status": 409, "response": {"code": "room_full"}}
+  }
+}

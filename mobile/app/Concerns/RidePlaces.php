@@ -136,6 +136,9 @@ trait RidePlaces
 
             return false;
         }
+        if ($this->enrollmentDenied($response)) {
+            return false;
+        }
         if ($response->noContent()) {
             $this->placeMessage = '';
             $this->onResume();

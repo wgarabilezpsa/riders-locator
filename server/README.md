@@ -44,7 +44,8 @@ If GitHub archive downloads fail, use a clean checkout and `composer install --n
 - Run `php artisan rides:leader YOUR_EMAIL` and enter the requested details privately. Use `--revoke` with the email to remove leader access. Use a dedicated account with a unique password.
 - Run `php artisan rides:device` once per phone. Keep the device ID for revocation. Send the HTTPS origin and one 12-digit key privately to each tester. Issue fresh keys for this deployment. The old gateway's keys use a different registry.
 - On the Android build with RIDERS_RIDE_PILOT_ENROLLMENT enabled, open **Private rides**, choose **Wireless setup**, enter the address and key, and tap **Connect**. To check the saved device, leave the key blank. Use `php artisan rides:device --revoke=DEVICE_ID` to block further requests. Issue a new key when the device expires.
-- The defaults are 60 minutes to enroll, 168 hours of device access, 24 hours for leader sign-in and 720 minutes per ride. Set RIDERS_ENROLLMENT_MINUTES, RIDERS_DEVICE_HOURS, RIDERS_LEADER_HOURS and RIDERS_RIDE_MINUTES to positive integers to change them. The room holds 20 members including the leader.
+- The defaults are 60 minutes to enroll, 168 hours of device access, 24 hours for leader sign-in and 720 minutes per ride. Set RIDERS_ENROLLMENT_MINUTES, RIDERS_DEVICE_HOURS, RIDERS_LEADER_HOURS and RIDERS_RIDE_MINUTES to positive integers to change them. New rooms default to 20 members including the leader.
+- Set `RIDERS_RIDE_CAPACITY` to an integer from 2 to 255 before caching configuration. The migration gives existing rooms 20 places. Changing the setting affects only new rooms. Keep the pilot at 20 until load and device checks support a higher limit. Update phone clients before increasing capacity because older clients reject rosters above 20.
 - Test /up over HTTPS, confirm an unenrolled request to /api/v1/rides returns 403, then check leader login, join, snapshot, sharing, stop and removal from two phones on different networks. Confirm the removed phone loses access. Follow the [Android pilot checks](../mobile/README.md#android-phase-2-private-rides).
 
 For an isolated local setup, use APP_ENV=local and RIDERS_PILOT_REQUIRED=false to support legacy direct clients. For the older phone prototype, enable RIDERS_PROTOTYPE_ENABLED and disable RIDERS_RIDE_ENABLED. Hosted environments require enrollment and disable the prototype.
@@ -64,6 +65,10 @@ composer test -- --filter=test_only_one_of_two_concurrent_joins_gets_the_last_sl
 ```
 
 [The local runner](tests/mysql.php) finds MySQL 8.4 on PATH or beside Laragon PHP. If needed, set `$env:RIDERS_MYSQLD` to the full path of `mysqld.exe` (or export `RIDERS_MYSQLD` on Unix). Run as a regular user. Each invocation creates a temporary data directory, starts a separate loopback server on a free port and generates credentials. It checks that a test using `RefreshDatabase` refuses a decoy schema and leaves its sentinel intact before running the requested tests. The runner shuts down its own instance and deletes the temporary directory.
+
+### Local load check
+
+Run `php tests/mysql.php tests/Load/RideLoadTest.php --no-ansi` from the server directory. This opt-in test uses six processes, the Laravel HTTP kernel, a shared database cache and synthetic credentials on disposable MySQL. Keep it separate from routine CI. The worker receives its credentials over standard input. Only aggregate timings and counts should appear in reports. See [the measured budget and results](../DEPLOYMENT.md#phase-1-reviewable-changes-in-merge-order).
 
 ### Existing disposable test instance
 

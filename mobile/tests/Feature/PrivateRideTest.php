@@ -191,6 +191,56 @@ function simulateRideDevice(array &$record, int &$tick): FakeBridge
         });
 }
 
+test('device denial pauses room polling until enrollment recovery', function (string $role) {
+    $api = json_decode(file_get_contents(base_path('../fixtures/ride-api-v1.json')), true, flags: JSON_THROW_ON_ERROR);
+    $data = $api['snapshot']['response'];
+    $ride = $data['ride']['id'];
+    $origin = 'https://private-rides.test';
+    config(['rides.pilot_enrollment' => true]);
+    $slots = [
+        'pilot' => ['origin' => $origin, 'key' => str_repeat('a', 64)],
+        $role => ['origin' => $origin, 'ride_id' => $ride, $role.'_token' => $role === 'leader' ? '1|'.Str::random(40) : str_repeat('b', 64)],
+    ];
+    FakeBridge::enable()->respondTo('RidersLocation.ReadRide', function (array $params) use (&$slots): array {
+        return isset($slots[$params['slot']]) ? ['value' => json_encode($slots[$params['slot']])] : ['status' => 'empty'];
+    });
+    if ($role === 'leader') {
+        $data['viewer'] = ['role' => 'leader', 'member_id' => $data['members'][0]['id'], 'generation' => null];
+    }
+    $error = $api['errors']['device'];
+    Http::fake([$origin.'/api/v1/rides/'.$ride.'/snapshot' => Http::sequence()
+        ->push($error['response'], $error['status'])->push($data)]);
+    $screen = Native::visit($role === 'leader' ? '/leader-rides' : '/private-ride')
+        ->assertSee('Device access ended')->assertDontSee('Loop');
+    $screen->firePoll($role === 'leader' ? 'pollRide' : 'refresh');
+    Http::assertSentCount(1);
+    $slots['pilot']['key'] = str_repeat('c', 64);
+    $screen->tap('retry-ride')->assertSee('Loop')->assertSee('Riders (2/20)');
+    Http::assertSentCount(2);
+    Http::assertSent(fn (Request $request) => $request->hasHeader('X-Riders-Pilot-Key', $slots['pilot']['key']));
+})->with(['leader', 'member']);
+
+test('room capacity matches the roster and is independent of itinerary length', function () {
+    $ride = (string) Str::ulid();
+    $data = privateRideSnapshot($ride, now()->getTimestampMs());
+    expect(RideSnapshot::fromResponse($data, $ride)->capacity)->toBe(20);
+    while (count($data['members']) < 21) {
+        $data['members'][] = ['id' => (string) Str::ulid()] + $data['members'][1];
+    }
+    expect(RideSnapshot::fromResponse($data, $ride))->toBeNull();
+    $data['ride'] += ['capacity' => 50, 'remaining_places' => 29];
+    foreach ($data['members'] as $member) {
+        $data['pins'][] = ['id' => (string) Str::ulid(), 'member_id' => $member['id']] + $data['checkpoint'];
+    }
+    $snapshot = RideSnapshot::fromResponse($data, $ride);
+    expect($snapshot->capacity)->toBe(50)->and($snapshot->remainingPlaces)->toBe(29);
+    $data['stops'] = array_fill(0, 21, $data['checkpoint']);
+    expect(RideSnapshot::fromResponse($data, $ride))->toBeNull();
+    unset($data['stops']);
+    $data['ride']['remaining_places'] = 30;
+    expect(RideSnapshot::fromResponse($data, $ride))->toBeNull();
+});
+
 function privateRideSnapshot(string $ride, int $now): array
 {
     return [

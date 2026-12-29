@@ -19,6 +19,30 @@ class PrivateRideTest extends TestCase
         config(['rides.enabled' => true]);
     }
 
+    public function test_full_room_allows_replay_and_frees_a_place_when_a_rider_leaves(): void
+    {
+        $leader = $this->leader();
+        config(['rides.capacity' => 2]);
+        $room = $this->createRide($leader);
+        $this->assertSame(2, $room['capacity']);
+        $this->assertSame(1, $room['remaining_places']);
+        config(['rides.capacity' => 50]);
+        $this->assertSame(49, $this->createRide($this->leader())['remaining_places']);
+
+        $url = '/api/v1/rides/'.$room['ride_id'];
+        $key = Str::random(48);
+        $member = $this->join($room['code'], $key);
+        $this->assertSame($member, $this->join($room['code'], $key));
+        $this->postJson('/api/v1/ride-invites/redeem', [
+            'code' => $room['code'], 'display_name' => 'Another',
+        ], ['Idempotency-Key' => Str::random(48)])->assertConflict()->assertJsonPath('code', 'room_full');
+        $this->withToken($member['member_token'])->getJson($url.'/snapshot')->assertOk()
+            ->assertJsonPath('ride.capacity', 2)->assertJsonPath('ride.remaining_places', 0);
+        $this->deleteJson($url.'/membership')->assertNoContent();
+        $this->withToken($leader)->getJson($url.'/snapshot')->assertOk()->assertJsonPath('ride.remaining_places', 1);
+        $this->assertNotSame($member['member_id'], $this->join($room['code'], Str::random(48))['member_id']);
+    }
+
     public function test_leader_can_create_invite_start_and_close_a_ride(): void
     {
         $leader = $this->leader();
@@ -87,6 +111,9 @@ class PrivateRideTest extends TestCase
         $this->withToken($rider['member_token'])->getJson('/api/v1/rides/'.$created['ride_id'].'/snapshot')->assertGone();
         $this->artisan('rides:prune')->assertExitCode(0);
         $this->assertDatabaseHas('rides', ['id' => $created['ride_id'], 'status' => 'expired', 'checkpoint_label' => null]);
+        $this->assertDatabaseCount('ride_credentials', 0);
+        $this->assertDatabaseCount('ride_invites', 0);
+        $this->assertDatabaseCount('ride_join_replays', 0);
     }
 
     public function test_credentials_and_member_ids_are_scoped_to_the_ride(): void
@@ -124,6 +151,11 @@ class PrivateRideTest extends TestCase
         $this->withToken($session['upload_token'])->getJson($url.'/snapshot')->assertUnauthorized();
         $this->postJson($url.'/location-beacon', $fix)->assertNoContent();
         $this->postJson($url.'/location-beacon', ['latitude' => 23] + $fix)->assertNoContent();
+        $this->postJson($url.'/location-beacon', ['timestamp' => $fix['timestamp'] - 1, 'latitude' => 24] + $fix)->assertNoContent();
+        $this->postJson($url.'/location-beacon', ['timestamp' => now()->getTimestampMs() + 60_000] + $fix)->assertUnprocessable();
+        $this->assertDatabaseHas('latest_locations', ['captured_at' => $fix['timestamp'], 'latitude' => $fix['latitude']]);
+        $this->postJson($url.'/location-beacon', ['timestamp' => $fix['timestamp'] + 1] + $fix)->assertNoContent();
+        $this->assertDatabaseHas('ride_sharing_sessions', ['last_capture_at' => $fix['timestamp'] + 1]);
         $this->postJson($url.'/location-beacon', ['timestamp' => $fix['timestamp'] - 31_000] + $fix)->assertUnprocessable();
         $this->postJson($url.'/location-beacon', ['latitude' => 91] + $fix)->assertUnprocessable();
         $this->withToken($leaderSession['upload_token'])->postJson($url.'/location-beacon', ['latitude' => 25.06] + $fix)->assertNoContent();
@@ -138,6 +170,8 @@ class PrivateRideTest extends TestCase
         $this->assertDatabaseCount('latest_locations', 2);
         $this->postJson('/api/v1/leader/logout')->assertNoContent();
         $this->assertDatabaseCount('latest_locations', 1);
+        $this->withToken($leaderSession['upload_token'])->postJson($url.'/location-beacon', $fix)->assertUnauthorized();
+        $this->withToken($rider)->getJson($url.'/snapshot')->assertOk()->assertJsonPath('members.0.sharing', false);
         $this->withToken($rider)->deleteJson($url.'/membership')->assertNoContent();
         $this->assertDatabaseCount('latest_locations', 0);
     }

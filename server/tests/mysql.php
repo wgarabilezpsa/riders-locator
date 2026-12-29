@@ -53,7 +53,7 @@ try {
         throw new RuntimeException('Could not write the isolated database configuration.');
     }
     $server->start();
-    $deadline = time() + 30;
+    $deadline = time() + 90;
     do {
         try {
             $admin = new PDO("mysql:host=127.0.0.1;port=$port", 'root', $rootPassword);
@@ -65,6 +65,17 @@ try {
             usleep(100000);
         }
     } while (true);
+
+    $restricted = new PDO("mysql:host=127.0.0.1;port=$port;dbname=riders_testing", 'riders_test', $password);
+    $grants = $restricted->query('SHOW GRANTS')->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($grants as $grant) {
+        if (! str_starts_with($grant, 'GRANT USAGE ON *.* TO ')
+            && ! str_starts_with($grant, 'GRANT ALL PRIVILEGES ON `riders\_testing`.* TO ')) {
+            throw new RuntimeException('Unexpected privilege outside the disposable schema.');
+        }
+    }
+    unset($restricted);
+    echo "Verified isolated MySQL grants.\n";
 
     $env = [
         'APP_ENV' => 'testing', 'DB_CONNECTION' => 'mysql', 'DB_HOST' => '127.0.0.1',

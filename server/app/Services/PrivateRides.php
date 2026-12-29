@@ -15,8 +15,6 @@ use stdClass;
 
 class PrivateRides
 {
-    private const CAPACITY = 20;
-
     private const REPLAY_MS = 900_000;
 
     public function __construct(private readonly RideAccess $access) {}
@@ -28,10 +26,11 @@ class PrivateRides
             $id = $this->id();
             $now = $this->now();
             $expiresAt = $now + config('rides.lifetime_minutes') * 60_000;
+            $capacity = config('rides.capacity');
             $stops = $this->normalizeStops($data['stops'] ?? [$data['checkpoint']]);
             DB::table('rides')->insert([
                 'id' => $id, 'owner_id' => $owner->id, 'title' => $data['title'], 'mode' => $data['mode'],
-                'status' => 'lobby', 'created_at' => $now, 'expires_at' => $expiresAt,
+                'status' => 'lobby', 'capacity' => $capacity, 'created_at' => $now, 'expires_at' => $expiresAt,
                 'stops' => json_encode($stops, JSON_THROW_ON_ERROR),
             ] + $this->checkpointColumns($stops[0]));
             DB::table('ride_members')->insert([
@@ -39,7 +38,10 @@ class PrivateRides
                 'display_name' => $data['display_name'], 'joined_at' => $now,
             ]);
 
-            return ['ride_id' => $id, 'expires_at' => $expiresAt, 'code' => $this->issueCode($id, $expiresAt)];
+            return [
+                'ride_id' => $id, 'expires_at' => $expiresAt, 'code' => $this->issueCode($id, $expiresAt),
+                'capacity' => $capacity, 'remaining_places' => $capacity - 1,
+            ];
         }, 3);
     }
 
@@ -88,7 +90,7 @@ class PrivateRides
             if ($invite === null || $invite->revoked_at !== null || $invite->expires_at <= $now) {
                 RideAccess::fail('invalid_invite', 404);
             }
-            if ($this->currentMembers($ride->id)->count() >= self::CAPACITY) {
+            if ($this->currentMembers($ride->id)->count() >= $ride->capacity) {
                 RideAccess::fail('room_full', 409);
             }
 
@@ -145,7 +147,11 @@ class PrivateRides
 
             return [
                 'server_time' => $now,
-                'ride' => ['id' => $ride->id, 'title' => $ride->title, 'status' => $ride->status, 'mode' => $ride->mode, 'expires_at' => (int) $ride->expires_at],
+                'ride' => [
+                    'id' => $ride->id, 'title' => $ride->title, 'status' => $ride->status,
+                    'mode' => $ride->mode, 'expires_at' => (int) $ride->expires_at,
+                    'capacity' => (int) $ride->capacity, 'remaining_places' => $ride->capacity - count($members),
+                ],
                 'viewer' => [
                     'role' => $isLeader ? 'leader' : 'rider', 'member_id' => $viewer->id,
                     'generation' => $sharing->get($viewer->id),
@@ -466,6 +472,25 @@ class PrivateRides
                         }
                         DB::table('latest_locations')->whereIn('member_id', $members)->where('expires_at', '<=', $now)->delete();
                         DB::table('ride_sharing_sessions')->whereIn('member_id', $members)->where('expires_at', '<=', $now)->delete();
+                    }, 3);
+                }
+            });
+
+        // Keep closed-room recognition and retry outcomes only through the original deadline.
+        DB::table('rides')->whereNotNull('closed_at')->where('expires_at', '<=', $cutoff)
+            ->whereIn('id', DB::table('ride_invites')->select('ride_id'))
+            ->chunkById(100, function ($rides) use ($cutoff): void {
+                foreach ($rides as $candidate) {
+                    DB::transaction(function () use ($candidate, $cutoff): void {
+                        $ride = $this->lockedRide($candidate->id);
+                        if ($ride->closed_at === null || $ride->expires_at > $cutoff) {
+                            return;
+                        }
+                        $members = DB::table('ride_members')->where('ride_id', $ride->id)->select('id');
+                        DB::table('ride_sharing_replays')->whereIn('member_id', $members)->delete();
+                        DB::table('ride_credentials')->whereIn('member_id', $members)->delete();
+                        // Cascades to join replays.
+                        DB::table('ride_invites')->where('ride_id', $ride->id)->delete();
                     }, 3);
                 }
             });

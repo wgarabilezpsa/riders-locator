@@ -85,8 +85,7 @@ internal class GuidanceRoom private constructor(
                     retryAt = SystemClock.elapsedRealtime() + seconds * 1_000
                     return RoomUpdate.Unavailable
                 }
-                if (response.code == 403 && response.header("Content-Type")?.contains("json") == true &&
-                    JSONObject(response.body.string()).optString("code") == "pilot_access_denied") return RoomUpdate.Unavailable
+                // Return to the room screen for access recovery rather than polling with a denied key.
                 if (response.code in setOf(401, 403, 404, 410)) return RoomUpdate.Closed
                 if (!response.isSuccessful) return RoomUpdate.Unavailable
                 val snapshot = JSONObject(response.body.string())

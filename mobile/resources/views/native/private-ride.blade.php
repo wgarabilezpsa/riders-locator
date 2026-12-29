@@ -13,7 +13,9 @@
             </native:column>
         @endif
 
-        @if (! $configured)
+        @if ($needsEnrollment)
+            <native:button label="Retry" ref="retry-ride" @press="retry" />
+        @elseif (! $configured)
             <native:text class="text-theme-on-surface-variant">Set up the ride service to join your group.</native:text>
         @elseif (! $storageReady)
             <native:button label="Retry" ref="retry-ride" @press="retry" />

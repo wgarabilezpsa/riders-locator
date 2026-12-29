@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Services\PilotDevices;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -22,6 +23,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        if (! is_int(config('rides.capacity'))) {
+            throw new \LogicException('RIDERS_RIDE_CAPACITY must be an integer from 2 to 255.');
+        }
+
         foreach (['lifetime_minutes', 'leader_hours', 'enrollment_minutes', 'device_hours'] as $setting) {
             if (config('rides.'.$setting) < 1) {
                 throw new \LogicException('Ride duration settings must be positive.');
@@ -29,9 +34,23 @@ class AppServiceProvider extends ServiceProvider
         }
 
         RateLimiter::for('private-rides', function (Request $request): array {
-            $token = $request->bearerToken();
-            $key = $request->header('X-Riders-Pilot-Key');
-            $device = is_string($key) && preg_match('/\A[a-f0-9]{64}\z/', $key) ? $key : $token;
+            if (config('rides.enabled') && config('rides.pilot_required')) {
+                $key = $request->header('X-Riders-Pilot-Key', '');
+                if (! preg_match('/\A[a-f0-9]{64}\z/', $key)
+                    || ! app(PilotDevices::class)->allows($hash = hash('sha256', $key))) {
+                    return [Limit::perMinute(90)->by('denied:'.$request->ip())];
+                }
+
+                // Only enrolled devices share the higher carrier NAT allowance.
+                $request->attributes->set('pilot_device', $hash);
+
+                return [
+                    Limit::perMinute(90)->by('enrolled:'.$hash),
+                    Limit::perMinute(24000)->by('carrier:'.$request->ip()),
+                ];
+            }
+
+            $device = $request->bearerToken();
 
             return [
                 Limit::perMinute(900)->by('ip:'.$request->ip()),

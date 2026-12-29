@@ -12,6 +12,8 @@ final readonly class RideSnapshot
         public string $status,
         public int $expiresAt,
         public int $serverTime,
+        public int $capacity,
+        public int $remainingPlaces,
         public ?array $checkpoint,
         public array $stops,
         public ?int $currentStop,
@@ -28,11 +30,16 @@ final readonly class RideSnapshot
         $members = $data['members'] ?? null;
         $serverTime = $data['server_time'] ?? null;
         $checkpoint = $data['checkpoint'] ?? null;
+        // Older servers omit both fields and enforce the original 20-place limit.
+        $legacy = is_array($ride) && ! array_key_exists('capacity', $ride) && ! array_key_exists('remaining_places', $ride);
+        $capacity = $legacy ? 20 : ($ride['capacity'] ?? null);
 
         if (! is_string($ride['id'] ?? null) || strcasecmp($ride['id'], $rideId) !== 0
             || ! is_string($ride['title'] ?? null) || ! in_array($ride['status'] ?? null, ['lobby', 'active'], true)
             || ! is_int($ride['expires_at'] ?? null) || ! is_int($serverTime) || $serverTime <= 0
-            || ! is_array($members) || ! array_is_list($members) || count($members) > 20
+            || ! is_int($capacity) || $capacity < 2 || $capacity > 255
+            || ! is_array($members) || ! array_is_list($members) || count($members) > $capacity
+            || (! $legacy && ($ride['remaining_places'] ?? null) !== $capacity - count($members))
             || ($checkpoint !== null && (! self::hasCoordinates($checkpoint) || ! is_string($checkpoint['label'] ?? null)))) {
             return null;
         }
@@ -50,7 +57,7 @@ final readonly class RideSnapshot
         }
 
         $pins = $data['pins'] ?? [];
-        if (! is_array($pins) || ! array_is_list($pins) || count($pins) > 20) {
+        if (! is_array($pins) || ! array_is_list($pins) || count($pins) > $capacity) {
             return null;
         }
         foreach ($pins as $pin) {
@@ -84,7 +91,11 @@ final readonly class RideSnapshot
             }
         }
 
-        return new self($ride['id'], $ride['title'], $ride['status'], $ride['expires_at'], $serverTime, $checkpoint, $stops, $current, $mode, $viewer, $generation, $members, $pins);
+        return new self(
+            $ride['id'], $ride['title'], $ride['status'], $ride['expires_at'], $serverTime,
+            $capacity, $capacity - count($members), $checkpoint, $stops, $current, $mode,
+            $viewer, $generation, $members, $pins,
+        );
     }
 
     public function pin(string $id): ?array

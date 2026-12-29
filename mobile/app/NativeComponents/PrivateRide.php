@@ -45,6 +45,7 @@ class PrivateRide extends NativeComponent
 
     public function mount(): void
     {
+        $this->needsEnrollment = false;
         $origin = app(RideApi::class)->origin();
         if ($origin !== $this->origin) {
             $this->clearSharing();
@@ -111,6 +112,11 @@ class PrivateRide extends NativeComponent
 
     public function retry(): void
     {
+        if ($this->needsEnrollment) {
+            $this->mount();
+
+            return;
+        }
         if (! $this->storageReady) {
             $this->mount();
         } elseif (isset($this->record['key'])) {
@@ -123,7 +129,7 @@ class PrivateRide extends NativeComponent
     #[Poll(1000)]
     public function refresh(): void
     {
-        if (! isset($this->record['ride_id'])) {
+        if ($this->needsEnrollment || ! isset($this->record['ride_id'])) {
             return;
         }
 
@@ -222,6 +228,7 @@ class PrivateRide extends NativeComponent
         $roster = $this->snapshot?->rosterAt($this->snapshot->serverTime + $age, $this->hideOwnLocation()) ?? [];
 
         return view('native.private-ride', [
+            'needsEnrollment' => $this->needsEnrollment,
             'configured' => $this->origin !== null,
             'storageReady' => $this->storageReady,
             'pendingJoin' => isset($this->record['key']),
@@ -251,6 +258,9 @@ class PrivateRide extends NativeComponent
             return;
         }
 
+        if ($this->enrollmentDenied($response)) {
+            return;
+        }
         $ride = $response->json('ride_id');
         $token = $response->json('member_token');
         if ($response->successful() && is_string($ride) && Str::isUlid($ride)
@@ -264,7 +274,7 @@ class PrivateRide extends NativeComponent
 
         $message = match ($response->json('code')) {
             'invalid_invite', 'invite_revoked', 'invite_expired' => 'This ride code is unavailable. Ask the leader for a current code.',
-            'room_full' => 'This ride already has 20 members.',
+            'room_full' => 'This ride is full.',
             'replay_expired', 'replay_unavailable', 'idempotency_conflict' => 'Ask the leader to clear your previous entry and give you a current code.',
             'ride_closed' => 'This ride has ended.',
             default => $response->status() === 422 ? 'Check the ride code and display name, then try again.' : null,
@@ -285,8 +295,8 @@ class PrivateRide extends NativeComponent
 
     private function roomAccessEnded(Response $response): bool
     {
-        if ($response->json('code') === 'pilot_access_denied') {
-            return false;
+        if ($this->enrollmentDenied($response)) {
+            return true;
         }
         $status = $response->status();
         if ($status !== 410 && ! in_array($status, [401, 403], true)
